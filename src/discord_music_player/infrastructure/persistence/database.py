@@ -132,6 +132,7 @@ EXPECTED_SCHEMA = ExpectedSchema(
             "created_at",
             "last_activity",
             "playback_started_at",
+            "playback_paused_at",
         ],
         _TABLE_QUEUE_TRACKS: [
             "id",
@@ -339,6 +340,7 @@ class Database:
         # Migration: add columns that may not exist in older schemas
         _migration_columns = [
             ("guild_sessions", "playback_started_at", _SQLiteType.TEXT),
+            ("guild_sessions", "playback_paused_at", _SQLiteType.TEXT),
             (_TABLE_QUEUE_TRACKS, "artist", _SQLiteType.TEXT),
             (_TABLE_QUEUE_TRACKS, "uploader", _SQLiteType.TEXT),
             (_TABLE_QUEUE_TRACKS, "like_count", _SQLiteType.INTEGER),
@@ -350,6 +352,12 @@ class Database:
         ]
         for table, column, col_type in _migration_columns:
             await self._ensure_column(conn, table, column, col_type)
+
+        # Last activity is the last recorded position estimate for legacy paused sessions.
+        await conn.execute(
+            "UPDATE guild_sessions SET playback_paused_at = last_activity "
+            "WHERE state = 'paused' AND playback_paused_at IS NULL"
+        )
 
         await conn.execute(
             """

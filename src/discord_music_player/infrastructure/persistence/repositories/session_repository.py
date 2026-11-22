@@ -34,16 +34,19 @@ class _SessionMetadata(BaseModel):
     created_at: UtcDatetimeField
     last_activity: UtcDatetimeField
     playback_started_at: UtcDatetimeField | None = None
+    playback_paused_at: UtcDatetimeField | None = None
 
     @staticmethod
     def from_row(row: SqlRow) -> _SessionMetadata:
         raw_started = row.get("playback_started_at")
+        raw_paused = row.get("playback_paused_at")
         return _SessionMetadata(
             state=PlaybackState(row["state"]),
             loop_mode=LoopMode(row["loop_mode"]),
             created_at=UtcDateTime.from_iso(row["created_at"]).dt,
             last_activity=UtcDateTime.from_iso(row["last_activity"]).dt,
             playback_started_at=UtcDateTime.from_iso(raw_started).dt if raw_started else None,
+            playback_paused_at=UtcDateTime.from_iso(raw_paused).dt if raw_paused else None,
         )
 
 
@@ -97,13 +100,14 @@ class SQLiteSessionRepository(SessionRepository):
             )
             await conn.execute(
                 """
-                INSERT INTO guild_sessions (guild_id, state, loop_mode, created_at, last_activity, playback_started_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO guild_sessions (guild_id, state, loop_mode, created_at, last_activity, playback_started_at, playback_paused_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(guild_id) DO UPDATE SET
                     state = excluded.state,
                     loop_mode = excluded.loop_mode,
                     last_activity = excluded.last_activity,
-                    playback_started_at = excluded.playback_started_at
+                    playback_started_at = excluded.playback_started_at,
+                    playback_paused_at = excluded.playback_paused_at
                 """,
                 (
                     session.guild_id,
@@ -112,6 +116,9 @@ class SQLiteSessionRepository(SessionRepository):
                     UtcDateTime(session.created_at).iso,
                     UtcDateTime(session.last_activity).iso,
                     started_at_iso,
+                    UtcDateTime(session.playback_paused_at).iso
+                    if session.playback_paused_at
+                    else None,
                 ),
             )
 

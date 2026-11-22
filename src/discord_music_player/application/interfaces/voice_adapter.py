@@ -88,5 +88,5 @@ class VoiceAdapter(ABC):
         self,
         callback: Callable[[DiscordSnowflake], Awaitable[None]] | None,
     ) -> None:
-        """Set callback for when a track ends."""
+        """Notify once when the active source finishes or errors; stop and replacement cancel it."""
         ...

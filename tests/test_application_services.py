@@ -1023,20 +1023,20 @@ class TestPlaybackApplicationServiceOnVoiceTrackEnd:
         assert mock_session_repo.get.call_count >= 1
 
     @pytest.mark.asyncio
-    async def test_on_voice_track_end_ignored_when_suppressed(
+    async def test_on_voice_track_end_ignored_while_replacement_is_playing(
         self, service, mock_session_repo, sample_track
     ):
-        """Should ignore the next voice track-end callback when suppressed."""
+        """A completion already dispatched before a replacement cannot advance its queue."""
         session = GuildPlaybackSession(guild_id=123456)
         session.current_track = sample_track
         mock_session_repo.get.return_value = session
 
-        service._ignore_next_voice_track_end.add(123456)
-        service.handle_track_finished = AsyncMock()
+        session.transition_to(PlaybackState.PLAYING)
+        service._voice_adapter.is_playing = MagicMock(return_value=True)
 
         await service._on_voice_track_end(guild_id=123456)
 
-        service.handle_track_finished.assert_not_called()
+        mock_session_repo.save.assert_not_called()
 
 
 class TestPlaybackApplicationServiceSetCallback:
@@ -1893,7 +1893,7 @@ class TestSeekPlayback:
         assert adapter.play_calls[0][2].value == 30  # start_seconds passed through
 
     @pytest.mark.asyncio
-    async def test_stop_raises_clears_suppression_and_returns_false(self):
+    async def test_stop_raises_leaves_old_player_untouched(self):
         from discord_music_player.domain.music.entities import GuildPlaybackSession
         from discord_music_player.domain.music.wrappers import StartSeconds
 
@@ -1907,7 +1907,6 @@ class TestSeekPlayback:
         result = await svc.seek_playback(guild_id=1, start_seconds=StartSeconds(value=10))
 
         assert result is False
-        assert 1 not in svc._ignore_next_voice_track_end  # cleared in except
         assert adapter.play_calls == []  # never reached play()
 
     @pytest.mark.asyncio
@@ -1976,6 +1975,138 @@ class TestSeekPlayback:
         assert adapter.stop_calls == []  # never reached stop()
 
 
+@pytest.mark.asyncio
+async def test_seek_position_follows_audio_across_pause_and_resume(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from discord_music_player.domain.music import entities
+    from discord_music_player.domain.music.wrappers import StartSeconds
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(entities, "utcnow", lambda: now)
+    session = GuildPlaybackSession(guild_id=1)
+    session.enqueue(_make_track())
+    repo = StubSessionRepo()
+    repo.seed(session)
+    voice = StubVoiceAdapter()
+    svc = _make_service(session_repo=repo, voice_adapter=voice)
+
+    assert await svc.start_playback(1, start_seconds=StartSeconds(value=30))
+    now += timedelta(seconds=4.5)
+    assert await svc.pause_playback(1)
+    now += timedelta(minutes=5)
+    assert session.elapsed_seconds == 34
+    assert await svc.seek_relative(1, 10) == 44
+    assert voice.is_paused(1)
+    now += timedelta(minutes=5)
+    assert session.elapsed_seconds == 44
+    assert await svc.resume_playback(1)
+    now += timedelta(seconds=3)
+    assert await svc.seek_relative(1, -7) == 40
+    assert await svc.seek_relative(1, -1000) == 0
+    stop_count = len(voice.stop_calls)
+    assert await svc.seek_relative(1, 181) is None
+    assert len(voice.stop_calls) == stop_count
+    assert await svc.seek_playback(1, start_seconds=StartSeconds(value=120))
+    assert session.elapsed_seconds == 120
+
+
+@pytest.mark.asyncio
+async def test_concurrent_relative_seeks_compose_in_click_order():
+    import asyncio
+
+    session = GuildPlaybackSession(guild_id=1)
+    session.start_playback(_make_track())
+    repo = StubSessionRepo()
+    repo.seed(session)
+    voice = StubVoiceAdapter()
+    original_play = voice.play
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed_play(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return await original_play(*args, **kwargs)
+
+    voice.play = delayed_play
+    svc = _make_service(session_repo=repo, voice_adapter=voice)
+    first = asyncio.create_task(svc.seek_relative(1, 10))
+    await entered.wait()
+    second = asyncio.create_task(svc.seek_relative(1, 10))
+    await asyncio.sleep(0)
+    assert not second.done()
+    release.set()
+    assert await asyncio.gather(first, second) == [10, 20]
+    assert [call[2].value for call in voice.play_calls] == [10, 20]
+
+
+@pytest.mark.asyncio
+async def test_seek_failure_state_matches_whether_old_audio_stopped():
+    session = GuildPlaybackSession(guild_id=1)
+    session.start_playback(_make_track(with_stream=False))
+    repo = StubSessionRepo()
+    repo.seed(session)
+    voice = StubVoiceAdapter(play_returns=False)
+    resolver = StubAudioResolver(raises=True)
+    svc = _make_service(session_repo=repo, voice_adapter=voice, audio_resolver=resolver)
+    assert await svc.seek_relative(1, 10) is None
+    assert session.is_playing and not voice.stop_calls
+    resolver.raises = False
+    resolver.resolved_track = _make_track()
+    assert await svc.seek_relative(1, 10) is None
+    assert session.is_idle and session.current_track.id == _make_track().id
+    assert session.elapsed_seconds == 0
+    assert await svc.seek_relative(1, 10) is None
+
+
+@pytest.mark.asyncio
+async def test_skip_waits_for_resolving_seek_and_leaves_next_track_at_zero():
+    import asyncio
+
+    session = GuildPlaybackSession(guild_id=1)
+    session.start_playback(_make_track("old", with_stream=False))
+    session.enqueue(_make_track("next"))
+    repo = StubSessionRepo()
+    repo.seed(session)
+    voice = StubVoiceAdapter()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def resolve(_):
+        entered.set()
+        await release.wait()
+        return _make_track("old")
+
+    resolver = StubAudioResolver()
+    resolver.resolve = resolve
+    svc = _make_service(session_repo=repo, voice_adapter=voice, audio_resolver=resolver)
+    seek = asyncio.create_task(svc.seek_relative(1, 60))
+    await entered.wait()
+    skip = asyncio.create_task(svc.skip_track(1))
+    await asyncio.sleep(0)
+    assert not skip.done()
+    release.set()
+    assert await seek == 60
+    assert (await skip).id.value == "old"
+    assert session.current_track.id.value == "next"
+    assert session.elapsed_seconds == 0
+    assert [track.id.value for _, track, _ in voice.play_calls] == ["old", "next"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_duration_obeys_offset_type_limit_without_stopping_audio():
+    session = GuildPlaybackSession(guild_id=1)
+    session.start_playback(_make_track().model_copy(update={"duration_seconds": None}))
+    repo = StubSessionRepo()
+    repo.seed(session)
+    voice = StubVoiceAdapter()
+    svc = _make_service(session_repo=repo, voice_adapter=voice)
+    assert await svc.seek_relative(1, 86401) is None
+    assert not voice.stop_calls
+    assert await svc.seek_relative(1, 86400) == 86400
+
+
 # --- skip_track / stop_playback exception paths ----------------------------
 
 
@@ -2001,11 +2132,10 @@ class TestPlaybackExceptionPaths:
 
         assert skipped is not None
         assert skipped.id.value == "current"
-        # Suppression cleared after stop raised
-        assert 1 not in svc._ignore_next_voice_track_end
+        assert adapter.play_calls[-1][1].id == next_track.id
 
     @pytest.mark.asyncio
-    async def test_stop_playback_when_stop_raises_returns_false_and_clears_flag(self):
+    async def test_stop_playback_when_stop_raises_preserves_playing_session(self):
         from discord_music_player.domain.music.entities import GuildPlaybackSession
 
         session = GuildPlaybackSession(guild_id=1)
@@ -2019,7 +2149,7 @@ class TestPlaybackExceptionPaths:
         result = await svc.stop_playback(guild_id=1)
 
         assert result is False
-        assert 1 not in svc._ignore_next_voice_track_end
+        assert session.is_playing
 
 
 # --- _persist_playback_state and helpers -----------------------------------

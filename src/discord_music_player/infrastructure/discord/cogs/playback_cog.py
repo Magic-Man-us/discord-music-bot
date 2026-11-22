@@ -10,7 +10,7 @@ from discord.ext import commands
 
 from ....application.services.queue_models import EnqueueFailure
 from ....domain.music.entities import PlaylistPreview, Track
-from ....domain.shared.constants import PlaylistConstants, UIConstants
+from ....domain.shared.constants import AudioConstants, PlaylistConstants, UIConstants
 from ....domain.shared.types import (
     DiscordSnowflake,
     HttpUrlStr,
@@ -20,6 +20,7 @@ from ....domain.shared.types import (
 from ....utils.reply import (
     extract_youtube_timestamp,
     format_duration,
+    parse_seek_offset,
     parse_timestamp,
     truncate,
 )
@@ -691,10 +692,12 @@ class PlaybackCog(BaseCog):
 
     @app_commands.command(
         name="seek",
-        description="Jump to a specific time in the current track (e.g. 1:30).",
+        description="Jump to a timestamp or move forward or back in the current track.",
     )
     @app_commands.guild_only()
-    @app_commands.describe(timestamp='Position (e.g. "1:30", "1:30:00", or seconds like "90")')
+    @app_commands.describe(
+        timestamp="Position (90, 1:30, 1:30:00) or signed offset (+10:00, +10m, -30s)."
+    )
     async def seek(self, interaction: discord.Interaction, timestamp: str) -> None:
         if not await ensure_user_in_voice_and_warm(
             interaction, self.container.voice_warmup_tracker
@@ -703,32 +706,49 @@ class PlaybackCog(BaseCog):
 
         assert interaction.guild is not None
 
-        raw_seconds = parse_timestamp(timestamp)
-        if raw_seconds is None:
+        timestamp = timestamp.strip()
+        relative = timestamp.startswith(("+", "-"))
+        seconds = parse_seek_offset(timestamp) if relative else parse_timestamp(timestamp)
+        if seconds is None:
             await interaction.response.send_message(
-                "Invalid timestamp format. Use `1:30`, `1:30:00`, or seconds like `90`.",
+                "Invalid timestamp. Use an absolute time like `1:30` or `90`, "
+                "or a signed offset like `+10:00`, `+10m`, or `-30s`.",
                 ephemeral=True,
             )
+            return
+        if abs(seconds) > AudioConstants.MAX_SEEK_SECONDS:
+            await interaction.response.send_message(
+                f"The maximum seek time is {format_duration(AudioConstants.MAX_SEEK_SECONDS)}.",
+                ephemeral=True,
+            )
+            return
+        if relative and seconds == 0:
+            await interaction.response.send_message("Choose a nonzero offset.", ephemeral=True)
             return
 
         from ....domain.music.wrappers import StartSeconds
 
-        seek = StartSeconds.from_optional(raw_seconds)
-        if seek is None:
-            await interaction.response.send_message(
-                "Timestamp must be greater than 0.", ephemeral=True
+        await interaction.response.defer(ephemeral=True)
+        playback_service = self.container.playback_service
+        if relative:
+            position = await playback_service.seek_relative(interaction.guild.id, seconds)
+        else:
+            success = await playback_service.seek_playback(
+                interaction.guild.id, start_seconds=StartSeconds(value=seconds)
+            )
+            position = seconds if success else None
+
+        if position is None:
+            await interaction.followup.send(
+                "Couldn’t seek there. Check that a track is playing and the target "
+                "is within the track.",
+                ephemeral=True,
             )
             return
 
-        playback_service = self.container.playback_service
-        success = await playback_service.seek_playback(interaction.guild.id, start_seconds=seek)
-
-        if success:
-            await interaction.response.send_message(
-                f"Seeked to **{format_duration(raw_seconds)}**.", ephemeral=True
-            )
-        else:
-            await interaction.response.send_message("Nothing is playing to seek.", ephemeral=True)
+        await interaction.followup.send(
+            f"Seeked to **{format_duration(position)}**.", ephemeral=True
+        )
 
     # ─────────────────────────────────────────────────────────────────
     # Play Next

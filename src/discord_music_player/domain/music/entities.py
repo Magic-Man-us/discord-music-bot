@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, Field, field_validator
@@ -155,13 +155,20 @@ class GuildPlaybackSession(BaseModel):
     created_at: UtcDatetimeField = Field(default_factory=utcnow)
     last_activity: UtcDatetimeField = Field(default_factory=utcnow)
     playback_started_at: UtcDatetimeField | None = None
+    playback_paused_at: UtcDatetimeField | None = None
 
     @property
     def elapsed_seconds(self) -> int:
-        """Seconds elapsed since playback started, or 0 if not playing."""
-        if self.playback_started_at is None:
+        """Current media position, frozen while the voice player is paused."""
+        if self.playback_started_at is None or not self.state.is_active:
             return 0
-        return max(0, int((utcnow() - self.playback_started_at).total_seconds()))
+        end = self.playback_paused_at or utcnow()
+        return max(0, int((end - self.playback_started_at).total_seconds()))
+
+    def set_playback_position(self, seconds: DurationSeconds) -> None:
+        now = utcnow()
+        self.playback_started_at = now - timedelta(seconds=seconds)
+        self.playback_paused_at = now if self.is_paused else None
 
     @property
     def queue_length(self) -> int:
@@ -263,6 +270,17 @@ class GuildPlaybackSession(BaseModel):
                 message=f"Cannot transition from {self.state.value} to {new_state.value}",
             )
 
+        now = utcnow()
+        if new_state == PlaybackState.PAUSED:
+            self.playback_paused_at = now
+        elif new_state == PlaybackState.PLAYING:
+            if self.playback_paused_at is not None and self.playback_started_at is not None:
+                self.playback_started_at += now - self.playback_paused_at
+            else:
+                self.playback_started_at = now
+            self.playback_paused_at = None
+        else:
+            self.playback_started_at = self.playback_paused_at = None
         self.state = new_state
         self.touch()
 
@@ -284,6 +302,7 @@ class GuildPlaybackSession(BaseModel):
 
     def reset(self) -> None:
         self.state = PlaybackState.IDLE
+        self.playback_started_at = self.playback_paused_at = None
         self.current_track = None
         self.queue.clear()
         self.touch()
@@ -334,7 +353,7 @@ class GuildPlaybackSession(BaseModel):
         """
         elapsed = self.elapsed_seconds
         self.state = PlaybackState.IDLE
-        self.playback_started_at = None
+        self.playback_started_at = self.playback_paused_at = None
         if self.current_track is not None:
             self.current_track = self.current_track.model_copy(
                 update={"stream_url": None},

@@ -122,6 +122,7 @@ def _container(**overrides) -> FakeContainer:
     playback_service.resume_playback = AsyncMock(return_value=True)
     playback_service.stop_playback = AsyncMock(return_value=True)
     playback_service.seek_playback = AsyncMock(return_value=True)
+    playback_service.seek_relative = AsyncMock(return_value=None)
     playback_service.skip_track = AsyncMock(return_value=None)
     playback_service.cleanup_guild = AsyncMock()
 
@@ -792,12 +793,14 @@ class TestPlaynextCommand:
 
 class TestSeekZeroAndOutcomes:
     @pytest.mark.asyncio
-    async def test_zero_timestamp_rejected(self):
-        member, interaction = _interaction_in_voice()
+    async def test_zero_timestamp_restarts_current_track(self):
+        _, interaction = _interaction_in_voice()
         cog = _make_cog()
         await cog.seek.callback(cog, interaction, timestamp="0")
-        msg = interaction.response.send_message.call_args.args[0]
-        assert "greater than 0" in msg
+        cog.container.playback_service.seek_playback.assert_awaited_once_with(
+            42, start_seconds=StartSeconds(value=0)
+        )
+        interaction.followup.send.assert_awaited_once_with("Seeked to **0:00**.", ephemeral=True)
 
     @pytest.mark.asyncio
     async def test_seek_returns_false_message(self):
@@ -806,9 +809,8 @@ class TestSeekZeroAndOutcomes:
         container.playback_service.seek_playback = AsyncMock(return_value=False)
         cog = _make_cog(container)
         await cog.seek.callback(cog, interaction, timestamp="0:30")
-        # Latest send_message is the "Nothing is playing to seek" reply
-        msg = interaction.response.send_message.call_args.args[0]
-        assert "Nothing is playing" in msg
+        msg = interaction.followup.send.call_args.args[0]
+        assert "Couldn’t seek" in msg
 
     @pytest.mark.asyncio
     async def test_seek_success_message(self):
@@ -817,8 +819,48 @@ class TestSeekZeroAndOutcomes:
         container.playback_service.seek_playback = AsyncMock(return_value=True)
         cog = _make_cog(container)
         await cog.seek.callback(cog, interaction, timestamp="1:30")
-        msg = interaction.response.send_message.call_args.args[0]
+        msg = interaction.followup.send.call_args.args[0]
         assert "Seeked to" in msg
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("value", "offset", "target", "display"),
+        [
+            ("+10m", 600, 795, "13:15"),
+            ("+10:00", 600, 795, "13:15"),
+            ("-10m", -600, 0, "0:00"),
+            ("-10:00", -600, 120, "2:00"),
+        ],
+    )
+    async def test_signed_offset_confirms_actual_position(self, value, offset, target, display):
+        _, interaction = _interaction_in_voice()
+        cog = _make_cog()
+        service = cog.container.playback_service
+        service.seek_relative.return_value = target
+        await cog.seek.callback(cog, interaction, timestamp=value)
+        interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+        service.seek_relative.assert_awaited_once_with(42, offset)
+        service.seek_playback.assert_not_awaited()
+        interaction.followup.send.assert_awaited_once_with(
+            f"Seeked to **{display}**.", ephemeral=True
+        )
+
+    @pytest.mark.asyncio
+    async def test_unavailable_relative_seek_does_not_claim_success(self):
+        _, interaction = _interaction_in_voice()
+        cog = _make_cog()
+        await cog.seek.callback(cog, interaction, timestamp="-10m")
+        assert "Couldn’t seek" in interaction.followup.send.call_args.args[0]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("timestamp", ["++10", "+1:-10", "-10m30", "+0s", "86401", "-25h"])
+    async def test_invalid_seek_does_not_restart_playback(self, timestamp):
+        _, interaction = _interaction_in_voice()
+        cog = _make_cog()
+        await cog.seek.callback(cog, interaction, timestamp=timestamp)
+        cog.container.playback_service.seek_relative.assert_not_awaited()
+        cog.container.playback_service.seek_playback.assert_not_awaited()
+        interaction.response.send_message.assert_awaited_once()
 
 
 class TestSimpleCommandSuccessMessages:

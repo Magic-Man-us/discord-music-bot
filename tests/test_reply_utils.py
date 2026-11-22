@@ -3,9 +3,12 @@ format_duration, and truncate."""
 
 from __future__ import annotations
 
+import pytest
+
 from discord_music_player.utils.reply import (
     extract_youtube_timestamp,
     format_duration,
+    parse_seek_offset,
     parse_timestamp,
     truncate,
 )
@@ -48,6 +51,26 @@ class TestParseTimestamp:
 
     def test_whitespace_stripped(self):
         assert parse_timestamp("  90  ") == 90
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds"),
+    [
+        (" +10m ", 600),
+        ("-10:00", -600),
+        ("+1h2m3s", 3723),
+        ("-1:02:03", -3723),
+        ("-90", -90),
+        ("+0s", 0),
+        ("90", None),
+        ("+", None),
+        ("-+10", None),
+        ("+1:2:-3", None),
+        ("-10:00m", None),
+    ],
+)
+def test_signed_seek_offset(text, seconds):
+    assert parse_seek_offset(text) == seconds
 
 
 # =============================================================================

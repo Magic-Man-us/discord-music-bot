@@ -236,30 +236,47 @@ class StubVoiceAdapter:
         self.resume_calls = []
         self.disconnect_calls = []
         self._track_end_callback = None
+        self._playing = set()
+        self._paused = set()
 
     async def play(self, guild_id, track, *, start_seconds=None):
         self.play_calls.append((guild_id, track, start_seconds))
         if self.play_raises:
             raise RuntimeError("StubVoiceAdapter.play forced error")
+        if self.play_returns:
+            self._playing.add(guild_id)
+            self._paused.discard(guild_id)
         return self.play_returns
 
     async def stop(self, guild_id):
         self.stop_calls.append(guild_id)
         if self.stop_raises:
             raise RuntimeError("StubVoiceAdapter.stop forced error")
+        self._playing.discard(guild_id)
+        self._paused.discard(guild_id)
         return True
 
     async def pause(self, guild_id):
         self.pause_calls.append(guild_id)
         if self.pause_raises:
             raise RuntimeError("StubVoiceAdapter.pause forced error")
+        self._playing.discard(guild_id)
+        self._paused.add(guild_id)
         return True
 
     async def resume(self, guild_id):
         self.resume_calls.append(guild_id)
         if self.resume_raises:
             raise RuntimeError("StubVoiceAdapter.resume forced error")
+        self._paused.discard(guild_id)
+        self._playing.add(guild_id)
         return True
+
+    def is_playing(self, guild_id):
+        return guild_id in self._playing
+
+    def is_paused(self, guild_id):
+        return guild_id in self._paused
 
     async def disconnect(self, guild_id):
         self.disconnect_calls.append(guild_id)

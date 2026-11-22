@@ -148,6 +148,7 @@ All settings use Pydantic nested delimiter format (`SECTION__KEY=value`).
 | Command | Description |
 |---------|-------------|
 | `/play <query>` | Play a song by URL or search query |
+| `/seek <timestamp>` | Jump to a position (`0` to restart, `90`, `1:30`, `1:30:00`) or move relative to the current position (`+10:00` or `+10m` forward, `-10:00` or `-10m` back). |
 | `/skip` | Vote to skip (or force skip with admin) |
 | `/stop` | Stop playback and clear the queue |
 | `/pause` | Pause the current track |
