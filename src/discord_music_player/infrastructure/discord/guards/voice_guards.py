@@ -78,20 +78,38 @@ async def ensure_voice_warmup(
     return False
 
 
+async def get_playback_member(
+    interaction: discord.Interaction, *, allow_disconnected: bool = False
+) -> discord.Member | None:
+    member = await get_member(interaction)
+    if member is None:
+        return None
+    if not member.voice or not member.voice.channel:
+        await send_ephemeral(interaction, UIConstants.NOT_IN_VOICE)
+        return None
+
+    assert interaction.guild is not None
+    voice_client = interaction.guild.voice_client
+    if voice_client is None or not voice_client.is_connected():
+        if allow_disconnected:
+            return member
+        await send_ephemeral(interaction, "I’m not connected to a voice channel.")
+        return None
+    channel = voice_client.channel
+    if not isinstance(channel, discord.abc.GuildChannel) or channel.id != member.voice.channel.id:
+        await send_ephemeral(interaction, "Join my voice channel to control playback.")
+        return None
+    return member
+
+
 async def ensure_user_in_voice_and_warm(
     interaction: discord.Interaction,
     voice_warmup_tracker: VoiceWarmupTracker,
 ) -> bool:
-    """Check that the user is in a voice channel and has passed warmup. No bot connection."""
-    member = await get_member(interaction)
-    if member is None:
-        return False
-
-    if not member.voice or not member.voice.channel:
-        await send_ephemeral(interaction, UIConstants.NOT_IN_VOICE)
-        return False
-
-    return await ensure_voice_warmup(interaction, member, voice_warmup_tracker)
+    member = await get_playback_member(interaction)
+    return member is not None and await ensure_voice_warmup(
+        interaction, member, voice_warmup_tracker
+    )
 
 
 async def ensure_voice(
@@ -100,15 +118,14 @@ async def ensure_voice(
     voice_adapter: VoiceAdapter,
 ) -> bool:
     """Check user is in voice, passed warmup, and connect the bot if needed."""
-    member = await get_member(interaction)
+    member = await get_playback_member(interaction, allow_disconnected=True)
     if member is None:
         return False
-
-    assert interaction.guild is not None
-
-    if not member.voice or not member.voice.channel:
-        await send_ephemeral(interaction, UIConstants.NOT_IN_VOICE)
-        return False
+    assert (
+        interaction.guild is not None
+        and member.voice is not None
+        and member.voice.channel is not None
+    )
 
     if not await ensure_voice_warmup(interaction, member, voice_warmup_tracker):
         return False
@@ -128,38 +145,16 @@ async def ensure_voice(
     return True
 
 
-async def check_user_in_voice(interaction: discord.Interaction, guild_id: DiscordSnowflake) -> bool:
-    """Return True if the interacting user is in the bot's voice channel.
-
-    Sends an ephemeral rejection and returns False otherwise.
-    Used as an ``interaction_check`` in views that require voice presence.
-    """
-    user = interaction.user
-    if not isinstance(user, discord.Member):
-        await interaction.response.send_message(
-            "Could not verify your voice state.", ephemeral=True
-        )
+async def check_user_in_voice(
+    interaction: discord.Interaction,
+    guild_id: DiscordSnowflake,
+    *,
+    allow_disconnected: bool = False,
+) -> bool:
+    if interaction.guild is None or interaction.guild.id != guild_id:
+        await send_ephemeral(interaction, "This control belongs to a different server.")
         return False
-
-    if not user.voice or not user.voice.channel:
-        await interaction.response.send_message(UIConstants.NOT_IN_VOICE, ephemeral=True)
-        return False
-
-    guild = interaction.client.get_guild(guild_id)
-    if guild and guild.voice_client and guild.voice_client.channel:
-        bot_channel = guild.voice_client.channel
-        # voice_client.channel is typed as Connectable in discord.py stubs,
-        # but at runtime it's always VoiceChannel/StageChannel which have .id
-        if (
-            isinstance(bot_channel, discord.abc.GuildChannel)
-            and user.voice.channel.id != bot_channel.id
-        ):
-            await interaction.response.send_message(
-                "You must be in a voice channel to use this command!", ephemeral=True
-            )
-            return False
-
-    return True
+    return await get_playback_member(interaction, allow_disconnected=allow_disconnected) is not None
 
 
 def can_force_skip(user: discord.Member, owner_ids: Collection[int]) -> bool:

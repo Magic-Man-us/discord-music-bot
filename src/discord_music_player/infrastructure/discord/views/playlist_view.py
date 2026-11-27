@@ -18,6 +18,7 @@ from ....domain.shared.constants import (
 from ....utils.logging import get_logger
 from ....utils.playlist_select import select_playlist_items
 from ....utils.reply import format_duration, truncate
+from ..guards.voice_guards import check_user_in_voice
 from .base_view import BaseInteractiveView
 
 if TYPE_CHECKING:
@@ -190,6 +191,10 @@ class PlaylistView(BaseInteractiveView):
         interaction: discord.Interaction,
         entries: list[PlaylistEntry],
     ) -> None:
+        if interaction.guild is None or not await check_user_in_voice(
+            interaction, interaction.guild.id
+        ):
+            return
         if not self._finish_view():
             await interaction.response.send_message(
                 "Already processing, please wait.", ephemeral=True
@@ -203,7 +208,7 @@ class PlaylistView(BaseInteractiveView):
             view=self,
         )
 
-        if interaction.guild is None or not entries:
+        if not entries:
             return
 
         await self._on_finalize(

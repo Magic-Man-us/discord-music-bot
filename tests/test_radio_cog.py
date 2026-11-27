@@ -95,6 +95,8 @@ def interaction():
     member.voice.channel.members = [member, other]
     i.guild.get_member = MagicMock(return_value=member)
     i.user = member
+    i.guild.voice_client.channel = MagicMock(spec=discord.VoiceChannel)
+    i.guild.voice_client.channel.id = member.voice.channel.id
     return i
 
 
@@ -428,7 +430,7 @@ async def test_radio_without_count_shows_count_select(cog, interaction):
 
 
 @pytest.mark.asyncio
-async def test_seed_track_returns_false_when_voice_guard_fails(cog, mock_container):
+async def test_start_radio_rejects_before_seed_when_voice_guard_fails(cog, mock_container):
     i = MagicMock(spec=discord.Interaction)
     i.guild = MagicMock()
     i.guild.id = 1
@@ -440,8 +442,8 @@ async def test_seed_track_returns_false_when_voice_guard_fails(cog, mock_contain
     i.followup = MagicMock()
     i.followup.send = AsyncMock()
 
-    result = await cog._seed_track(i, "some query")
-    assert result is False
+    await cog.start_radio(i, count=1, query="some query")
+    mock_container.audio_resolver.resolve.assert_not_awaited()
     mock_container.audio_resolver.resolve.assert_not_awaited()
 
 
@@ -486,6 +488,14 @@ async def test_dj_off_disables_auto_dj_only(cog, interaction, mock_container):
 # =============================================================================
 # /playmine on/off — live activity mirror
 # =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_playmine_off_from_another_room_keeps_mirror(cog, interaction, mock_container):
+    interaction.guild.voice_client.channel.id = interaction.user.voice.channel.id + 1
+    await cog.playmine.callback(cog, interaction, action=_choice("off"))
+    mock_container.follow_mode.disable.assert_not_called()
+    assert "Join my voice channel" in interaction.response.send_message.call_args.args[0]
 
 
 @pytest.mark.asyncio

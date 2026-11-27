@@ -193,8 +193,8 @@ class TestVoiceAdapterErrorHandling:
         adapter.connect.assert_not_called()
         adapter.move_to.assert_not_called()
 
-    async def test_ensure_connected_moves_when_channel_changes(self, adapter):
-        """Should move an active voice client into a different target channel."""
+    async def test_ensure_connected_refuses_a_different_channel(self, adapter):
+        """Keep the active connection in its room."""
         voice_client = MagicMock()
         voice_client.is_connected.return_value = True
         voice_client.channel = SimpleNamespace(id=999)
@@ -204,8 +204,29 @@ class TestVoiceAdapterErrorHandling:
 
         result = await adapter.ensure_connected(123, 456)
 
-        assert result is True
-        adapter.move_to.assert_awaited_once_with(123, 456)
+        assert result is False
+        adapter.move_to.assert_not_awaited()
+
+    async def test_concurrent_first_connections_keep_the_first_room(self, adapter):
+        connecting, release = asyncio.Event(), asyncio.Event()
+        adapter._get_voice_client = MagicMock(return_value=None)
+
+        async def connect(guild_id, channel_id):
+            connecting.set()
+            await release.wait()
+            vc = MagicMock()
+            vc.channel = SimpleNamespace(id=channel_id)
+            adapter._get_voice_client.return_value = vc
+            return True
+
+        adapter.connect = AsyncMock(side_effect=connect)
+        first = asyncio.create_task(adapter.ensure_connected(123, 456))
+        await connecting.wait()
+        second = asyncio.create_task(adapter.ensure_connected(123, 789))
+        await asyncio.sleep(0)
+        release.set()
+        assert await asyncio.gather(first, second) == [True, False]
+        adapter.connect.assert_awaited_once_with(123, 456)
 
     async def test_ensure_connected_reconnects_stale_voice_client(self, adapter):
         """Should disconnect a stale voice client before reconnecting."""

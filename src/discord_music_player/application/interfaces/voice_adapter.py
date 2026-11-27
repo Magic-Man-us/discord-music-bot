@@ -30,7 +30,7 @@ class VoiceAdapter(ABC):
     async def ensure_connected(
         self, guild_id: DiscordSnowflake, channel_id: ChannelIdField
     ) -> bool:
-        """Ensure bot is connected to the specified channel, connecting or moving as needed."""
+        """Connect when free. Return False if already connected to a different channel."""
         ...
 
     @abstractmethod

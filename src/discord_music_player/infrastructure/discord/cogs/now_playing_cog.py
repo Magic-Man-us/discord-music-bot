@@ -8,7 +8,6 @@ from discord import app_commands
 from ....domain.shared.constants import AnalyticsConstants, UIConstants
 from ....utils.reply import format_duration, paginate, truncate
 from ..guards.voice_guards import (
-    ensure_user_in_voice_and_warm,
     send_ephemeral,
 )
 from ..services.embed_builder import (
@@ -19,12 +18,8 @@ from .base_cog import BaseCog
 
 class NowPlayingCog(BaseCog):
     @app_commands.command(name="current", description="Show what's currently playing.")
+    @app_commands.guild_only()
     async def current(self, interaction: discord.Interaction) -> None:
-        if not await ensure_user_in_voice_and_warm(
-            interaction, self.container.voice_warmup_tracker
-        ):
-            return
-
         assert interaction.guild is not None
 
         queue_service = self.container.queue_service
@@ -56,12 +51,8 @@ class NowPlayingCog(BaseCog):
         name="played",
         description="See the last 10 tracks that were played in this server.",
     )
+    @app_commands.guild_only()
     async def played(self, interaction: discord.Interaction) -> None:
-        if not await ensure_user_in_voice_and_warm(
-            interaction, self.container.voice_warmup_tracker
-        ):
-            return
-
         if not interaction.guild:
             return
 
@@ -96,11 +87,6 @@ class NowPlayingCog(BaseCog):
         user: discord.Member,
         page: int = 1,
     ) -> None:
-        if not await ensure_user_in_voice_and_warm(
-            interaction, self.container.voice_warmup_tracker
-        ):
-            return
-
         if not interaction.guild:
             return
 

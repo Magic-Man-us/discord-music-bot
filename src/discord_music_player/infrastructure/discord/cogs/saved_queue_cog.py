@@ -8,7 +8,6 @@ import discord
 from discord import app_commands
 
 from ..guards.voice_guards import (
-    ensure_user_in_voice_and_warm,
     ensure_voice,
 )
 from .base_cog import BaseCog
@@ -24,11 +23,6 @@ class SavedQueueCog(BaseCog):
     @saved.command(name="save", description="Save the current queue as a named playlist.")
     @app_commands.describe(name="Playlist name")
     async def save_queue(self, interaction: discord.Interaction, name: str) -> None:
-        if not await ensure_user_in_voice_and_warm(
-            interaction, self.container.voice_warmup_tracker
-        ):
-            return
-
         assert interaction.guild is not None
 
         session = await self.container.session_repository.get(interaction.guild.id)

@@ -87,13 +87,16 @@ def make_user_only(user_id=1):
     return user
 
 
+_MEMBER_VOICE_CHANNEL = object()
+
+
 def make_interaction(
     *,
     user=None,
     guild_id=1,
     has_guild=True,
     response_done=False,
-    bot_voice_channel_id=None,
+    bot_voice_channel_id=_MEMBER_VOICE_CHANNEL,
 ):
     """Build a `discord.Interaction` stub.
 
@@ -120,16 +123,18 @@ def make_interaction(
     interaction.followup = MagicMock()
     interaction.followup.send = AsyncMock()
 
-    client_guild = MagicMock()
-    if bot_voice_channel_id is not None:
-        client_guild.voice_client = MagicMock()
-        client_guild.voice_client.channel = MagicMock(spec=discord.VoiceChannel)
-        client_guild.voice_client.channel.id = bot_voice_channel_id
-    else:
-        client_guild.voice_client = None
+    if interaction.guild is not None:
+        if bot_voice_channel_id is _MEMBER_VOICE_CHANNEL:
+            voice = interaction.user.voice if isinstance(interaction.user, discord.Member) else None
+            bot_voice_channel_id = voice.channel.id if voice and voice.channel else None
+        if bot_voice_channel_id is not None:
+            interaction.guild.voice_client = MagicMock(spec=discord.VoiceClient)
+            interaction.guild.voice_client.channel = make_voice_channel(bot_voice_channel_id)
+        else:
+            interaction.guild.voice_client = None
 
     interaction.client = MagicMock()
-    interaction.client.get_guild = MagicMock(return_value=client_guild)
+    interaction.client.get_guild = MagicMock(return_value=interaction.guild)
 
     return interaction
 
@@ -190,6 +195,9 @@ class StubSessionRepo:
         self.save_calls.append(session)
         self._sessions[session.guild_id] = session
 
+    async def save_recovery_state(self, session, *, restored=False):
+        await self.save(session)
+
     async def delete(self, guild_id):
         self.delete_calls.append(guild_id)
         return self._sessions.pop(guild_id, None) is not None
@@ -238,6 +246,15 @@ class StubVoiceAdapter:
         self._track_end_callback = None
         self._playing = set()
         self._paused = set()
+
+        self.channel_id = 10
+
+    def get_current_channel_id(self, guild_id):
+        return self.channel_id
+
+    async def ensure_connected(self, guild_id, channel_id):
+        self.channel_id = channel_id
+        return True
 
     async def play(self, guild_id, track, *, start_seconds=None):
         self.play_calls.append((guild_id, track, start_seconds))

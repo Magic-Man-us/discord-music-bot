@@ -76,6 +76,8 @@ def interaction():
     member.voice.channel = MagicMock()
     member.voice.channel.id = 333
     i.user = member
+    i.guild.voice_client.channel = MagicMock(spec=discord.VoiceChannel)
+    i.guild.voice_client.channel.id = member.voice.channel.id
     return i
 
 
@@ -304,11 +306,12 @@ def _make_cog(container) -> QueueCog:
 
 class TestVoiceGuardRejections:
     @pytest.mark.asyncio
-    async def test_queue_voice_guard_fail(self):
+    async def test_queue_available_outside_voice(self):
         i = make_interaction(user=make_member(voice=None))
-        cog = _make_cog(_stub_container())
+        snapshot = QueueSnapshot(current_track=None, tracks=[], total_tracks=0, total_duration=None)
+        cog = _make_cog(_stub_container(queue_snapshot=snapshot))
         await cog.queue.callback(cog, i, page=1)
-        cog.container.queue_service.get_queue.assert_not_awaited()
+        cog.container.queue_service.get_queue.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_shuffle_voice_guard_fail(self):

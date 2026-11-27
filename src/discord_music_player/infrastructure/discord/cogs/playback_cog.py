@@ -27,7 +27,8 @@ from ....utils.reply import (
 from ..guards.voice_guards import (
     ensure_dj_role,
     ensure_user_in_voice_and_warm,
-    get_member,
+    ensure_voice,
+    get_playback_member,
     is_solo_in_channel,
     send_ephemeral,
 )
@@ -168,42 +169,12 @@ class PlaybackCog(BaseCog):
         interaction: discord.Interaction,
     ) -> discord.Member | None:
         """Validate voice state, warmup, and connection. Returns member or None on failure."""
-        member = await get_member(interaction)
-        if member is None:
+        if not await ensure_voice(
+            interaction, self.container.voice_warmup_tracker, self.container.voice_adapter
+        ):
             return None
-
-        if not member.voice or not member.voice.channel:
-            await send_ephemeral(interaction, "You need to be in a voice channel first.")
-            return None
-
-        if not interaction.guild:
-            return None
-
-        if not is_solo_in_channel(member):
-            remaining = self.container.voice_warmup_tracker.remaining_seconds(
-                guild_id=interaction.guild.id,
-                user_id=member.id,
-            )
-            if remaining > 0:
-                await send_ephemeral(
-                    interaction,
-                    (
-                        "You must be in the voice channel for "
-                        f"{remaining}s before you can use commands."
-                    ),
-                )
-                return None
-
-        voice_adapter = self.container.voice_adapter
-        if not voice_adapter.is_connected(interaction.guild.id):
-            success = await voice_adapter.ensure_connected(
-                interaction.guild.id, member.voice.channel.id
-            )
-            if not success:
-                await send_ephemeral(interaction, "I couldn't join your voice channel.")
-                return None
-
-        return member
+        assert isinstance(interaction.user, discord.Member)
+        return interaction.user
 
     async def _execute_play(
         self,
@@ -223,16 +194,14 @@ class PlaybackCog(BaseCog):
         playlist URL (Apple Music or YouTube). They are ignored for single
         tracks and search queries.
         """
-        member = await get_member(interaction)
+        member = await get_playback_member(interaction, allow_disconnected=True)
         if member is None:
             return False
-
-        if not member.voice or not member.voice.channel:
-            await send_ephemeral(interaction, "You need to be in a voice channel first.")
-            return False
-
-        if not interaction.guild:
-            return False
+        assert (
+            interaction.guild is not None
+            and member.voice is not None
+            and member.voice.channel is not None
+        )
 
         if not is_solo_in_channel(member):
             remaining = self.container.voice_warmup_tracker.remaining_seconds(

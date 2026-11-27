@@ -11,7 +11,6 @@ from discord_music_player.domain.music.entities import Track
 from discord_music_player.domain.music.wrappers import TrackId
 from discord_music_player.infrastructure.discord.cogs.favorites_cog import FavoritesCog
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -90,7 +89,6 @@ def interaction() -> MagicMock:
 # favorites_add
 # ---------------------------------------------------------------------------
 
-GUARD_PATH = "discord_music_player.infrastructure.discord.cogs.favorites_cog.ensure_user_in_voice_and_warm"
 VOICE_PATH = "discord_music_player.infrastructure.discord.cogs.favorites_cog.ensure_voice"
 
 
@@ -104,8 +102,8 @@ class TestFavoritesAdd:
         session.current_track = track
         container.session_repository.get = AsyncMock(return_value=session)
 
-        with patch(GUARD_PATH, new_callable=AsyncMock, return_value=True):
-            await cog.favorites_add.callback(cog, interaction)
+        interaction.user.voice = None
+        await cog.favorites_add.callback(cog, interaction)
 
         container.favorites_repository.add.assert_awaited_once_with(222, track)
         msg = interaction.response.send_message.call_args[0][0]
@@ -119,8 +117,8 @@ class TestFavoritesAdd:
         session.current_track = None
         container.session_repository.get = AsyncMock(return_value=session)
 
-        with patch(GUARD_PATH, new_callable=AsyncMock, return_value=True):
-            await cog.favorites_add.callback(cog, interaction)
+        interaction.user.voice = None
+        await cog.favorites_add.callback(cog, interaction)
 
         container.favorites_repository.add.assert_not_awaited()
         msg = interaction.response.send_message.call_args[0][0]
@@ -136,8 +134,8 @@ class TestFavoritesAdd:
         container.session_repository.get = AsyncMock(return_value=session)
         container.favorites_repository.add = AsyncMock(return_value=False)
 
-        with patch(GUARD_PATH, new_callable=AsyncMock, return_value=True):
-            await cog.favorites_add.callback(cog, interaction)
+        interaction.user.voice = None
+        await cog.favorites_add.callback(cog, interaction)
 
         msg = interaction.response.send_message.call_args[0][0]
         assert "already" in msg or "limit" in msg

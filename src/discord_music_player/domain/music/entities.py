@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, ClassVar
 
@@ -19,6 +20,7 @@ from ..shared.model_config import (
     MutableStrictModelConfig,
 )
 from ..shared.types import (
+    ChannelIdField,
     DiscordSnowflake,
     DurationSeconds,
     HttpHeaders,
@@ -142,6 +144,16 @@ class Track(BaseModel):
         return self.requested_by_id == user_id
 
 
+@dataclass(frozen=True, slots=True)
+class PlaybackRecoveryIdentity:
+    track_id: TrackId | None
+    requested_at: UtcDatetimeField | None
+    state: PlaybackState
+    started_at: UtcDatetimeField | None
+    paused_at: UtcDatetimeField | None
+    channel_id: ChannelIdField | None
+
+
 class GuildPlaybackSession(BaseModel):
     model_config = MutableStrictModelConfig
 
@@ -156,17 +168,32 @@ class GuildPlaybackSession(BaseModel):
     last_activity: UtcDatetimeField = Field(default_factory=utcnow)
     playback_started_at: UtcDatetimeField | None = None
     playback_paused_at: UtcDatetimeField | None = None
+    playback_checkpoint_at: UtcDatetimeField | None = None
+    playback_channel_id: ChannelIdField | None = None
+
+    @property
+    def recovery_identity(self) -> PlaybackRecoveryIdentity:
+        track = self.current_track
+        return PlaybackRecoveryIdentity(
+            track.id if track else None,
+            track.requested_at if track else None,
+            self.state,
+            self.playback_started_at,
+            self.playback_paused_at,
+            self.playback_channel_id,
+        )
 
     @property
     def elapsed_seconds(self) -> int:
         """Current media position, frozen while the voice player is paused."""
         if self.playback_started_at is None or not self.state.is_active:
             return 0
-        end = self.playback_paused_at or utcnow()
+        end = self.playback_paused_at or self.playback_checkpoint_at or utcnow()
         return max(0, int((end - self.playback_started_at).total_seconds()))
 
     def set_playback_position(self, seconds: DurationSeconds) -> None:
         now = utcnow()
+        self.playback_checkpoint_at = None
         self.playback_started_at = now - timedelta(seconds=seconds)
         self.playback_paused_at = now if self.is_paused else None
 
@@ -271,6 +298,7 @@ class GuildPlaybackSession(BaseModel):
             )
 
         now = utcnow()
+        self.playback_checkpoint_at = None
         if new_state == PlaybackState.PAUSED:
             self.playback_paused_at = now
         elif new_state == PlaybackState.PLAYING:
@@ -281,6 +309,7 @@ class GuildPlaybackSession(BaseModel):
             self.playback_paused_at = None
         else:
             self.playback_started_at = self.playback_paused_at = None
+            self.playback_channel_id = None
         self.state = new_state
         self.touch()
 
@@ -303,6 +332,7 @@ class GuildPlaybackSession(BaseModel):
     def reset(self) -> None:
         self.state = PlaybackState.IDLE
         self.playback_started_at = self.playback_paused_at = None
+        self.playback_checkpoint_at = self.playback_channel_id = None
         self.current_track = None
         self.queue.clear()
         self.touch()
@@ -342,22 +372,3 @@ class GuildPlaybackSession(BaseModel):
         self.queue.insert(to_pos, track)
         self.touch()
         return True
-
-    def prepare_for_resume(self) -> int:
-        """Prepare session for resume after bot restart.
-
-        Resets state to IDLE, clears stale stream URLs (tokens expire),
-        and captures elapsed seconds before clearing playback timestamp.
-
-        Returns the elapsed seconds at the time of preparation.
-        """
-        elapsed = self.elapsed_seconds
-        self.state = PlaybackState.IDLE
-        self.playback_started_at = self.playback_paused_at = None
-        if self.current_track is not None:
-            self.current_track = self.current_track.model_copy(
-                update={"stream_url": None},
-            )
-        self.queue = [track.model_copy(update={"stream_url": None}) for track in self.queue]
-        self.touch()
-        return elapsed

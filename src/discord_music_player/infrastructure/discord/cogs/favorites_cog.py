@@ -8,7 +8,6 @@ from discord import app_commands
 from ....domain.shared.constants import UIConstants
 from ....utils.reply import format_duration, truncate
 from ..guards.voice_guards import (
-    ensure_user_in_voice_and_warm,
     ensure_voice,
 )
 from .base_cog import BaseCog
@@ -25,11 +24,6 @@ class FavoritesCog(BaseCog):
         name="add", description="Save the currently playing track to your favorites."
     )
     async def favorites_add(self, interaction: discord.Interaction) -> None:
-        if not await ensure_user_in_voice_and_warm(
-            interaction, self.container.voice_warmup_tracker
-        ):
-            return
-
         assert interaction.guild is not None
 
         session = await self.container.session_repository.get(interaction.guild.id)

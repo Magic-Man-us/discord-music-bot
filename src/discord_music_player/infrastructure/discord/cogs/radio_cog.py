@@ -17,6 +17,8 @@ from ....domain.shared.types import FollowTrackCount
 from ..guards.voice_guards import (
     ensure_user_in_voice_and_warm,
     ensure_voice,
+    ensure_voice_warmup,
+    get_playback_member,
 )
 from .base_cog import BaseCog
 
@@ -88,16 +90,20 @@ class RadioCog(BaseCog):
         count: app_commands.Range[int, 1, 10] | None = None,
         query: str | None = None,
     ) -> None:
-        if not await ensure_user_in_voice_and_warm(
-            interaction, self.container.voice_warmup_tracker
-        ):
-            return
-
         assert interaction.guild is not None
-
         radio_action = RadioAction(action.value) if action else RadioAction.ON
         if radio_action is RadioAction.OFF:
+            if not await ensure_user_in_voice_and_warm(
+                interaction, self.container.voice_warmup_tracker
+            ):
+                return
             await self._handle_clear(interaction)
+            return
+
+        member = await get_playback_member(interaction, allow_disconnected=True)
+        if member is None or not await ensure_voice_warmup(
+            interaction, member, self.container.voice_warmup_tracker
+        ):
             return
 
         if count is not None:
@@ -156,6 +162,10 @@ class RadioCog(BaseCog):
     ) -> None:
         """Start radio with a specific count. Called by both /radio and the count select view."""
         assert interaction.guild is not None
+        if not await ensure_voice(
+            interaction, self.container.voice_warmup_tracker, self.container.voice_adapter
+        ):
+            return
         guild_id = interaction.guild.id
         user = interaction.user
 
@@ -187,13 +197,6 @@ class RadioCog(BaseCog):
         """Resolve and enqueue a seed track directly. Returns True on success."""
         assert interaction.guild is not None
         guild_id = interaction.guild.id
-
-        if not await ensure_voice(
-            interaction,
-            self.container.voice_warmup_tracker,
-            self.container.voice_adapter,
-        ):
-            return False
 
         track = await self.container.audio_resolver.resolve(query)
         if not track:
@@ -287,6 +290,10 @@ class RadioCog(BaseCog):
         follow_mode = self.container.follow_mode
 
         if PlaymineAction(action.value) is PlaymineAction.OFF:
+            if not await ensure_user_in_voice_and_warm(
+                interaction, self.container.voice_warmup_tracker
+            ):
+                return
             assert interaction.guild is not None
             guild_id = interaction.guild.id
             follow_mode.disable(guild_id)

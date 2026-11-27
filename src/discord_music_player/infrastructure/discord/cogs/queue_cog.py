@@ -29,11 +29,6 @@ class QueueCog(BaseCog):
     @app_commands.guild_only()
     @app_commands.describe(page="Page number")
     async def queue(self, interaction: discord.Interaction, page: int = 1) -> None:
-        if not await ensure_user_in_voice_and_warm(
-            interaction, self.container.voice_warmup_tracker
-        ):
-            return
-
         assert interaction.guild is not None
 
         queue_service = self.container.queue_service

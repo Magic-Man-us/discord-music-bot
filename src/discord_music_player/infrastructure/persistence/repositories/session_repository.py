@@ -12,7 +12,7 @@ from ....domain.music.enums import LoopMode, PlaybackState
 from ....domain.music.repository import SessionRepository
 from ....domain.shared.datetime_utils import UtcDateTime
 from ....domain.shared.model_config import FrozenModelConfig
-from ....domain.shared.types import UtcDatetimeField
+from ....domain.shared.types import ChannelIdField, UtcDatetimeField
 from ....utils.logging import get_logger
 from ..models import (
     QUEUE_TRACKS_INSERT_SQL,
@@ -35,11 +35,14 @@ class _SessionMetadata(BaseModel):
     last_activity: UtcDatetimeField
     playback_started_at: UtcDatetimeField | None = None
     playback_paused_at: UtcDatetimeField | None = None
+    playback_checkpoint_at: UtcDatetimeField | None = None
+    playback_channel_id: ChannelIdField | None = None
 
     @staticmethod
     def from_row(row: SqlRow) -> _SessionMetadata:
         raw_started = row.get("playback_started_at")
         raw_paused = row.get("playback_paused_at")
+        raw_checkpoint = row.get("playback_checkpoint_at")
         return _SessionMetadata(
             state=PlaybackState(row["state"]),
             loop_mode=LoopMode(row["loop_mode"]),
@@ -47,6 +50,10 @@ class _SessionMetadata(BaseModel):
             last_activity=UtcDateTime.from_iso(row["last_activity"]).dt,
             playback_started_at=UtcDateTime.from_iso(raw_started).dt if raw_started else None,
             playback_paused_at=UtcDateTime.from_iso(raw_paused).dt if raw_paused else None,
+            playback_checkpoint_at=UtcDateTime.from_iso(raw_checkpoint).dt
+            if raw_checkpoint
+            else None,
+            playback_channel_id=row.get("playback_channel_id"),
         )
 
 
@@ -100,14 +107,16 @@ class SQLiteSessionRepository(SessionRepository):
             )
             await conn.execute(
                 """
-                INSERT INTO guild_sessions (guild_id, state, loop_mode, created_at, last_activity, playback_started_at, playback_paused_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO guild_sessions (guild_id, state, loop_mode, created_at, last_activity, playback_started_at, playback_paused_at, playback_checkpoint_at, playback_channel_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(guild_id) DO UPDATE SET
                     state = excluded.state,
                     loop_mode = excluded.loop_mode,
                     last_activity = excluded.last_activity,
                     playback_started_at = excluded.playback_started_at,
-                    playback_paused_at = excluded.playback_paused_at
+                    playback_paused_at = excluded.playback_paused_at,
+                    playback_checkpoint_at = excluded.playback_checkpoint_at,
+                    playback_channel_id = excluded.playback_channel_id
                 """,
                 (
                     session.guild_id,
@@ -119,6 +128,10 @@ class SQLiteSessionRepository(SessionRepository):
                     UtcDateTime(session.playback_paused_at).iso
                     if session.playback_paused_at
                     else None,
+                    UtcDateTime(session.playback_checkpoint_at).iso
+                    if session.playback_checkpoint_at
+                    else None,
+                    session.playback_channel_id,
                 ),
             )
 
@@ -146,6 +159,35 @@ class SQLiteSessionRepository(SessionRepository):
                 await conn.execute(QUEUE_TRACKS_INSERT_SQL, row.model_dump())
 
         logger.debug("Saved session for guild %s", session.guild_id)
+
+    async def save_recovery_state(
+        self, session: GuildPlaybackSession, *, restored: bool = False
+    ) -> None:
+        async with self._db.transaction() as conn:
+            await conn.execute(
+                "UPDATE guild_sessions SET playback_started_at=?, playback_paused_at=?, "
+                "playback_checkpoint_at=?, playback_channel_id=?, last_activity=? WHERE guild_id=?",
+                (
+                    UtcDateTime(session.playback_started_at).iso
+                    if session.playback_started_at
+                    else None,
+                    UtcDateTime(session.playback_paused_at).iso
+                    if session.playback_paused_at
+                    else None,
+                    UtcDateTime(session.playback_checkpoint_at).iso
+                    if session.playback_checkpoint_at
+                    else None,
+                    session.playback_channel_id,
+                    UtcDateTime(session.last_activity).iso,
+                    session.guild_id,
+                ),
+            )
+            if restored and session.current_track is not None:
+                await conn.execute(
+                    "UPDATE queue_tracks SET stream_url = CASE WHEN is_current THEN ? END "
+                    "WHERE guild_id = ?",
+                    (session.current_track.stream_url, session.guild_id),
+                )
 
     async def delete(self, guild_id: int) -> bool:
         async with self._db.transaction() as conn:
@@ -209,8 +251,8 @@ class SQLiteSessionRepository(SessionRepository):
             older_than = cutoff
 
         cursor = await self._db.execute(
-            "DELETE FROM guild_sessions WHERE last_activity < ?",
-            (older_than.isoformat(),),
+            "DELETE FROM guild_sessions WHERE last_activity < ? AND state NOT IN (?, ?)",
+            (older_than.isoformat(), PlaybackState.PLAYING.value, PlaybackState.PAUSED.value),
         )
         count = cursor.rowcount
 

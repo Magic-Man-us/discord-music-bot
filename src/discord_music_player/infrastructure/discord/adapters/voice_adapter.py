@@ -16,6 +16,7 @@ from ....config.settings import AudioSettings
 from ....domain.shared.constants import AudioConstants, TimeConstants
 from ....domain.shared.types import DiscordSnowflake
 from ....utils.logging import get_logger
+from ..services.guild_lock_registry import GuildLockRegistry
 from .buffered_source import BufferedAudioSource
 
 if TYPE_CHECKING:
@@ -54,6 +55,7 @@ class _Playback:
 
 class DiscordVoiceAdapter(VoiceAdapter):
     def __init__(self, bot: discord.Client, settings: AudioSettings | None = None) -> None:
+        self._connection_locks = GuildLockRegistry()
         self._bot = bot
         self._settings = settings or AudioSettings()
         self._volume = self._settings.default_volume
@@ -131,20 +133,17 @@ class DiscordVoiceAdapter(VoiceAdapter):
     async def ensure_connected(
         self, guild_id: DiscordSnowflake, channel_id: DiscordSnowflake
     ) -> bool:
-        """Connect if not connected, move if in a different channel."""
-        vc = self._get_voice_client(guild_id)
+        """Join the requested room when free, preserving any active connection."""
+        async with self._connection_locks.get(guild_id):
+            vc = self._get_voice_client(guild_id)
+            if vc and vc.is_connected():
+                return vc.channel is not None and vc.channel.id == channel_id
 
-        if vc and not vc.is_connected():
-            logger.warning("Found stale voice client in guild %s, cleaning up", guild_id)
-            await self.disconnect(guild_id)
-            vc = None
-
-        if vc and vc.channel:
-            if vc.channel.id == channel_id:
-                return True
-            return await self.move_to(guild_id, channel_id)
-
-        return await self.connect(guild_id, channel_id)
+            if vc:
+                logger.warning("Found stale voice client in guild %s, cleaning up", guild_id)
+                if not await self.disconnect(guild_id):
+                    return False
+            return await self.connect(guild_id, channel_id)
 
     async def move_to(self, guild_id: DiscordSnowflake, channel_id: DiscordSnowflake) -> bool:
         vc = self._get_voice_client(guild_id)

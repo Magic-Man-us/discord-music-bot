@@ -226,7 +226,7 @@ class TestSessionRepository:
         now += timedelta(hours=2)
         stored = await session_repository.get(sample_session.guild_id)
         assert stored.elapsed_seconds == 42
-        assert stored.prepare_for_resume() == 42
+        assert stored.is_paused
 
     @pytest.mark.asyncio
     async def test_save_and_get_session(self, session_repository, sample_session):

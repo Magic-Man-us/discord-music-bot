@@ -461,6 +461,7 @@ class TestPlaybackApplicationServiceStartPlayback:
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -565,6 +566,7 @@ class TestPlaybackApplicationServiceStopPlayback:
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -633,6 +635,7 @@ class TestPlaybackApplicationServicePauseResume:
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -737,6 +740,7 @@ class TestPlaybackApplicationServiceSkipTrack:
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -877,6 +881,7 @@ class TestPlaybackApplicationServiceCleanup:
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -945,6 +950,7 @@ class TestPlaybackApplicationServiceOnVoiceTrackEnd:
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -1052,6 +1058,7 @@ class TestPlaybackApplicationServiceSetCallback:
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -1106,6 +1113,7 @@ class TestPlaybackApplicationServiceHandleTrackFinished:
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -1280,6 +1288,7 @@ class TestPlaybackApplicationServiceEnsureStreamUrl:
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -1407,6 +1416,7 @@ class TestPlaybackApplicationServiceStartVoicePlayback:
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -1504,6 +1514,7 @@ class TestPlaybackApplicationServicePauseResumeErrors:
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -1588,6 +1599,7 @@ class TestPlaybackApplicationServiceStopErrors:
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture

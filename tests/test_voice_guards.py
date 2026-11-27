@@ -5,6 +5,16 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 import pytest
+from conftest import (  # noqa: E402  -- pytest adds tests/ to sys.path
+    FakeVoiceAdapter,
+    FakeVoiceWarmupTracker,
+    make_interaction,
+    make_member,
+    make_role,
+    make_user_only,
+    make_voice_channel,
+    make_voice_state,
+)
 
 from discord_music_player.infrastructure.discord.guards.voice_guards import (
     can_force_skip,
@@ -18,18 +28,6 @@ from discord_music_player.infrastructure.discord.guards.voice_guards import (
     is_solo_in_channel,
     send_ephemeral,
 )
-
-from conftest import (  # noqa: E402  -- pytest adds tests/ to sys.path
-    FakeVoiceAdapter,
-    FakeVoiceWarmupTracker,
-    make_interaction,
-    make_member,
-    make_role,
-    make_user_only,
-    make_voice_channel,
-    make_voice_state,
-)
-
 
 # =============================================================================
 # send_ephemeral
@@ -304,7 +302,7 @@ async def test_check_user_in_voice_rejects_different_channel():
     interaction = make_interaction(user=user, bot_voice_channel_id=200)
     assert await check_user_in_voice(interaction, guild_id=1) is False
     msg = interaction.response.send_message.call_args[0][0]
-    assert msg == "You must be in a voice channel to use this command!"
+    assert "Join my voice channel" in msg
 
 
 @pytest.mark.asyncio
@@ -316,11 +314,12 @@ async def test_check_user_in_voice_passes_same_channel():
 
 
 @pytest.mark.asyncio
-async def test_check_user_in_voice_passes_when_bot_not_connected():
+async def test_check_user_in_voice_requires_opt_in_when_bot_not_connected():
     user = make_member(member_id=1)
     user.voice = make_voice_state(channel=make_voice_channel(channel_id=100))
     interaction = make_interaction(user=user, bot_voice_channel_id=None)
-    assert await check_user_in_voice(interaction, guild_id=1) is True
+    assert await check_user_in_voice(interaction, guild_id=1) is False
+    assert await check_user_in_voice(interaction, guild_id=1, allow_disconnected=True) is True
 
 
 # =============================================================================

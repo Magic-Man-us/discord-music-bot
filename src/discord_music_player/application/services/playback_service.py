@@ -12,13 +12,14 @@ from pydantic import ValidationError
 from ...domain.music.entities import GuildPlaybackSession, Track
 from ...domain.music.enums import PlaybackState
 from ...domain.music.wrappers import StartSeconds
+from ...domain.shared.datetime_utils import utcnow
 from ...domain.shared.events import (
     QueueExhausted,
     TrackFinishedPlaying,
     TrackStartedPlaying,
     get_event_bus,
 )
-from ...domain.shared.types import DiscordSnowflake
+from ...domain.shared.types import MAX_DURATION_SECONDS, ChannelIdField, DiscordSnowflake
 from ...utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -58,7 +59,12 @@ class PlaybackApplicationService:
     async def _on_voice_track_end(self, guild_id: DiscordSnowflake) -> None:
         async with self._control_lock(guild_id):
             session = await self._session_repo.get(guild_id)
-            if session is None or not session.is_playing or session.current_track is None:
+            if (
+                session is None
+                or not session.is_playing
+                or session.current_track is None
+                or session.playback_checkpoint_at is not None
+            ):
                 return
             if self._voice_adapter.is_playing(guild_id) or self._voice_adapter.is_paused(guild_id):
                 return
@@ -147,6 +153,10 @@ class PlaybackApplicationService:
                 )
                 return False
 
+        await self._announce_started(guild_id, track)
+        return True
+
+    async def _announce_started(self, guild_id: DiscordSnowflake, track: Track) -> None:
         await get_event_bus().publish(
             TrackStartedPlaying(
                 guild_id=guild_id,
@@ -156,7 +166,6 @@ class PlaybackApplicationService:
                 duration_seconds=track.duration_seconds,
             )
         )
-        return True
 
     async def _get_next_track(self, session: GuildPlaybackSession) -> Track | None:
         if session.current_track is not None:
@@ -233,6 +242,82 @@ class PlaybackApplicationService:
                 state=PlaybackState.IDLE,
             )
             return False
+
+    async def checkpoint_playback(
+        self, guild_id: DiscordSnowflake, channel_id: ChannelIdField
+    ) -> bool:
+        async with self._control_lock(guild_id):
+            session = await self._session_repo.get(guild_id)
+            if session is None or not session.state.is_active or session.current_track is None:
+                return False
+            if session.playback_checkpoint_at is not None:
+                return True
+            session = session.model_copy()
+            session.playback_channel_id = channel_id
+            audible = self._voice_adapter.is_playing(guild_id) or self._voice_adapter.is_paused(
+                guild_id
+            )
+            session.playback_checkpoint_at = utcnow() if audible else session.last_activity
+            await self._session_repo.save_recovery_state(session)
+            return True
+
+    async def recover_playback(self, expected: GuildPlaybackSession) -> bool:
+        """Reconnect and restore only the playback instance selected for this recovery."""
+        guild_id = expected.guild_id
+        async with self._control_lock(guild_id):
+            session = await self._session_repo.get(guild_id)
+            if (
+                session is None
+                or session.recovery_identity != expected.recovery_identity
+                or not session.state.is_active
+                or session.current_track is None
+                or session.playback_channel_id is None
+            ):
+                return False
+            channel_id = session.playback_channel_id
+            connected_channel = self._voice_adapter.get_current_channel_id(guild_id)
+            if connected_channel is not None and connected_channel != channel_id:
+                return False
+            if self._voice_adapter.is_playing(guild_id) or self._voice_adapter.is_paused(guild_id):
+                return session.playback_checkpoint_at is None and connected_channel == channel_id
+
+            track = session.current_track
+            session = session.model_copy()
+            if session.playback_checkpoint_at is None:
+                # After an abrupt exit the latest durable observation bounds the known position.
+                session.playback_checkpoint_at = session.last_activity
+                await self._session_repo.save_recovery_state(session)
+
+            if not await self._voice_adapter.ensure_connected(guild_id, channel_id):
+                return False
+            resolved = await self._audio_resolver.resolve(track.webpage_url)
+            if resolved is None or not resolved.stream_url:
+                return False
+            if self._voice_adapter.get_current_channel_id(guild_id) != channel_id:
+                return False
+            track = track.with_resolved(resolved)
+            limit = MAX_DURATION_SECONDS
+            if track.duration_seconds is not None:
+                limit = max(0, track.duration_seconds - 1)
+            position = min(session.elapsed_seconds, limit)
+            try:
+                if not await self._voice_adapter.play(
+                    guild_id, track, start_seconds=StartSeconds.from_optional(position)
+                ):
+                    return False
+                if session.is_paused and not await self._voice_adapter.pause(guild_id):
+                    await self._voice_adapter.stop(guild_id)
+                    return False
+                session.current_track = track
+                session.set_playback_position(position)
+                session.touch()
+                await self._session_repo.save_recovery_state(session, restored=True)
+            except BaseException:
+                await self._voice_adapter.stop(guild_id)
+                raise
+
+        await self._announce_started(guild_id, track)
+        return True
 
     async def stop_playback(self, guild_id: DiscordSnowflake) -> bool:
         async with self._control_lock(guild_id):
@@ -508,6 +593,8 @@ class PlaybackApplicationService:
                     guild_id,
                 )
 
+        if state is not None and state.is_active:
+            session.playback_channel_id = self._voice_adapter.get_current_channel_id(guild_id)
         if position is not None:
             session.set_playback_position(position.value)
 

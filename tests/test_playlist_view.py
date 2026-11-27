@@ -9,7 +9,6 @@ import discord
 import pytest
 
 from discord_music_player.domain.shared.constants import (
-    DiscordEmbedLimits,
     PlaylistConstants,
 )
 
@@ -66,8 +65,15 @@ def _make_interaction(user_id: int = 42) -> AsyncMock:
     interaction.guild.id = 123
     member = MagicMock(spec=discord.Member)
     member.voice = MagicMock()
-    member.voice.channel = MagicMock()
+    member.id = user_id
+    member.display_name = "TestUser"
+    interaction.user = member
+    interaction.response.is_done = MagicMock(return_value=False)
+    member.voice.channel = MagicMock(spec=discord.VoiceChannel)
     member.voice.channel.id = 456
+    interaction.guild.voice_client = MagicMock()
+    interaction.guild.voice_client.channel = MagicMock(spec=discord.VoiceChannel)
+    interaction.guild.voice_client.channel.id = 456
     interaction.guild.get_member = MagicMock(return_value=member)
     return interaction
 
@@ -301,6 +307,18 @@ class TestInteractionCheck:
 
 
 class TestAddAllButton:
+    @pytest.mark.asyncio
+    async def test_requester_can_retry_after_returning_to_voice(self) -> None:
+        view, _, finalize = _make_view()
+        interaction = _make_interaction()
+        interaction.user.voice.channel.id = 789
+        await view.add_all_button.callback(interaction)
+        finalize.assert_not_awaited()
+        interaction.response.edit_message.assert_not_awaited()
+        interaction.user.voice.channel.id = 456
+        await view.add_all_button.callback(interaction)
+        finalize.assert_awaited_once()
+
     @pytest.mark.asyncio
     async def test_delegates_to_on_finalize(self) -> None:
         entries = [_make_entry(title=f"Song {i}") for i in range(3)]

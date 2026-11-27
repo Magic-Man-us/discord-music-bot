@@ -222,6 +222,8 @@ def mock_interaction():
     member.guild_permissions.administrator = False
 
     interaction.user = member
+    interaction.guild.voice_client.channel = MagicMock(spec=discord.VoiceChannel)
+    interaction.guild.voice_client.channel.id = member.voice.channel.id
 
     return interaction
 

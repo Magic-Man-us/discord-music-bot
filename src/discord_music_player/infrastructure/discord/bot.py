@@ -9,8 +9,6 @@ from typing import TYPE_CHECKING
 import discord
 from discord.ext import commands
 
-from ...domain.music.enums import PlaybackState
-from ...domain.music.wrappers import StartSeconds
 from ...utils.logging import get_logger
 from ...utils.reply import format_duration
 
@@ -18,9 +16,12 @@ if TYPE_CHECKING:
     from ...config.container import Container
     from ...config.settings import Settings
     from ...domain.music.entities import GuildPlaybackSession
-    from ...domain.music.repository import SessionRepository
 
 logger = get_logger(__name__)
+
+
+_RECOVERY_INITIAL_DELAY = 5
+_RECOVERY_MAX_DELAY = 60
 
 
 class MusicBot(commands.Bot):
@@ -41,8 +42,8 @@ class MusicBot(commands.Bot):
         self.container: Container = container
         self.settings: Settings = settings
         self._shutdown_event: asyncio.Event = asyncio.Event()
-        self._sessions_resumed: bool = False
-        # on_ready fires on every reconnect; gate session resume to first ready only
+        self._recovery_task: asyncio.Task[None] | None = None
+        self._close_lock = asyncio.Lock()
         container.set_bot(self)
 
     async def setup_hook(self) -> None:
@@ -78,134 +79,71 @@ class MusicBot(commands.Bot):
     # ------------------------------------------------------------------
 
     async def _resume_sessions(self) -> None:
-        """Resume playback sessions that were active before bot restart."""
-        try:
-            session_repo = self.container.session_repository
-            sessions = await session_repo.get_all_active()
+        delay = _RECOVERY_INITIAL_DELAY
+        while True:
+            try:
+                sessions = await self.container.session_repository.get_all_active()
+                break
+            except Exception:
+                logger.exception("Could not load playback sessions for restart recovery")
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, _RECOVERY_MAX_DELAY)
 
-            logger.info("Session recovery: found %d active session(s)", len(sessions))
-
-            resumed_count = 0
-            reset_count = 0
-
+        async with asyncio.TaskGroup() as tasks:
             for session in sessions:
-                logger.info(
-                    "Session %s: state=%s has_tracks=%s current=%s queue_len=%d",
-                    session.guild_id,
-                    session.state.value,
-                    session.has_tracks,
-                    session.current_track.title if session.current_track else None,
-                    len(session.queue),
-                )
-
-                if session.state == PlaybackState.IDLE and not session.has_tracks:
-                    logger.info(
-                        "Skipping idle session with no tracks for guild %s",
-                        session.guild_id,
+                if not session.state.is_active or session.current_track is None:
+                    continue
+                if session.playback_channel_id is None:
+                    logger.warning(
+                        "Recovery has no saved voice channel for guild %s", session.guild_id
                     )
                     continue
+                tasks.create_task(self._recover_session(session))
 
-                guild = self.get_guild(session.guild_id)
-                if guild is None:
-                    logger.debug("Guild %s not found, resetting session", session.guild_id)
-                    await self._reset_session(session, session_repo)
-                    reset_count += 1
-                    continue
+    async def _recover_session(self, session: GuildPlaybackSession) -> None:
+        guild_id = session.guild_id
+        channel_id = session.playback_channel_id
+        if channel_id is None or session.current_track is None:
+            return
 
-                if await self._try_resume_session(session, guild):
-                    resumed_count += 1
-                else:
-                    await self._reset_session(session, session_repo)
-                    reset_count += 1
+        delay = _RECOVERY_INITIAL_DELAY
+        while True:
+            try:
+                fresh = await self.container.session_repository.get(guild_id)
+                if fresh is None or fresh.recovery_identity != session.recovery_identity:
+                    return
+                guild = self.get_guild(guild_id)
+                channel = guild.get_channel(channel_id) if guild and not guild.unavailable else None
+                if (
+                    guild is not None
+                    and isinstance(channel, discord.VoiceChannel | discord.StageChannel)
+                    and any(not member.bot for member in channel.members)
+                    and await self.container.playback_service.recover_playback(session)
+                ):
+                    break
+            except Exception:
+                logger.exception("Playback recovery failed in guild %s; will retry", guild_id)
 
-            if resumed_count > 0:
-                logger.info("Resumed %d playback session(s)", resumed_count)
-            if reset_count > 0:
-                logger.info("Reset %d stale session(s)", reset_count)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, _RECOVERY_MAX_DELAY)
 
-        except Exception as e:
-            logger.warning("Failed to reset stale sessions: %s", e)
-
-    async def _try_resume_session(
-        self, session: GuildPlaybackSession, guild: discord.Guild
-    ) -> bool:
-        """Attempt to resume playback for a single session. Returns True if successful."""
         try:
-            await self.container.message_state_manager.reset(session.guild_id)
-
-            if not session.has_tracks:
-                logger.debug("Session %s has no tracks, skipping resume", session.guild_id)
-                return False
-
-            voice_channel = self._find_resumable_voice_channel(guild)
-            if voice_channel is None:
-                logger.debug("No suitable voice channel found for guild %s", session.guild_id)
-                return False
-
             text_channel = self._find_text_channel(guild)
-            if text_channel is None:
-                logger.debug(
-                    "No text channel found for guild %s, skipping resume",
-                    session.guild_id,
+            if text_channel is not None:
+                status = "Restored paused playback" if session.is_paused else "Resumed playback"
+                position = (
+                    f" at {format_duration(fresh.elapsed_seconds)}"
+                    if fresh.playback_checkpoint_at is not None or fresh.is_paused
+                    else ""
                 )
-                return False
-
-            success = await self.container.voice_adapter.ensure_connected(
-                session.guild_id, voice_channel.id
-            )
-            if not success:
-                logger.debug("Failed to connect to voice in guild %s", session.guild_id)
-                return False
-
-            return await self._resume_session_playback(session, text_channel)
-
-        except Exception as e:
-            logger.warning("Failed to resume session for guild %s: %s", session.guild_id, e)
-            return False
-
-    async def _resume_session_playback(
-        self,
-        session: GuildPlaybackSession,
-        text_channel: discord.TextChannel,
-    ) -> bool:
-        """Prepare session state and automatically resume playback in the channel."""
-        elapsed = session.prepare_for_resume()
-        await self.container.session_repository.save(session)
-
-        resume_start = StartSeconds.from_optional(elapsed)
-
-        track_title = "Unknown"
-        if session.current_track is not None:
-            track_title = session.current_track.title
-        elif session.queue:
-            track_title = session.queue[0].title
-
-        timestamp_label = ""
-        if resume_start is not None:
-            timestamp_label = f" at {format_duration(resume_start.value)}"
-
-        resumed = await self.container.playback_service.start_playback(
-            session.guild_id,
-            start_seconds=resume_start,
-        )
-        if not resumed:
+                await text_channel.send(
+                    f"{status}: **{session.current_track.title}**{position}",
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+        except Exception:
             logger.warning(
-                "Automatic resume failed for guild %s: %s",
-                session.guild_id,
-                track_title,
+                "Could not announce recovered playback in guild %s", guild_id, exc_info=True
             )
-            return False
-
-        await text_channel.send(
-            f"Automatically resumed playback: **{track_title}**{timestamp_label}"
-        )
-
-        logger.info(
-            "Automatically resumed playback for guild %s: %s",
-            session.guild_id,
-            track_title,
-        )
-        return True
 
     @staticmethod
     def _find_text_channel(guild: discord.Guild) -> discord.TextChannel | None:
@@ -218,25 +156,6 @@ class MusicBot(commands.Bot):
                 return channel
 
         return None
-
-    @staticmethod
-    def _find_resumable_voice_channel(
-        guild: discord.Guild,
-    ) -> discord.VoiceChannel | None:
-        """Find a voice channel with at least one non-bot member."""
-        for channel in guild.voice_channels:
-            if any(not m.bot for m in channel.members):
-                return channel
-        return None
-
-    async def _reset_session(
-        self, session: GuildPlaybackSession, session_repo: SessionRepository
-    ) -> None:
-        """Reset a session to IDLE state."""
-        if not session.is_idle:
-            session.transition_to(PlaybackState.IDLE)
-        session.set_current_track(None)
-        await session_repo.save(session)
 
     # ------------------------------------------------------------------
     # Cog loading
@@ -342,15 +261,29 @@ class MusicBot(commands.Bot):
         )
         logger.info("Connected to %s guilds", len(self.guilds))
 
+        if (
+            self._recovery_task is None
+            and not self._close_lock.locked()
+            and not self._shutdown_event.is_set()
+        ):
+            self._recovery_task = asyncio.create_task(
+                self._resume_sessions(), name="playback-recovery"
+            )
+
         activity = discord.Activity(type=discord.ActivityType.listening, name="/play")
         await self.change_presence(activity=activity)
 
-        if not self._sessions_resumed:
-            self._sessions_resumed = True
-            await self._resume_sessions()
-
     async def close(self) -> None:
+        async with self._close_lock:
+            if not self._shutdown_event.is_set():
+                await self._close_playback_and_client()
+
+    async def _close_playback_and_client(self) -> None:
         logger.info("Shutting down bot...")
+
+        if self._recovery_task is not None:
+            self._recovery_task.cancel()
+            await asyncio.gather(self._recovery_task, return_exceptions=True)
 
         try:
             cleanup_job = self.container.cleanup_job
@@ -366,11 +299,22 @@ class MusicBot(commands.Bot):
         voice_adapter = self.container.voice_adapter
         voice_adapter.set_on_track_end_callback(None)
 
-        for vc in self.voice_clients:
+        async def checkpoint_and_disconnect(vc: discord.VoiceProtocol) -> None:
+            try:
+                if isinstance(vc, discord.VoiceClient) and vc.channel is not None:
+                    await self.container.playback_service.checkpoint_playback(
+                        vc.guild.id, vc.channel.id
+                    )
+            except Exception:
+                logger.exception("Could not save playback checkpoint before disconnect")
             try:
                 await vc.disconnect(force=True)
             except Exception as e:
                 logger.debug("Failed to disconnect voice client during shutdown: %r", e)
+
+        async with asyncio.TaskGroup() as tasks:
+            for vc in self.voice_clients:
+                tasks.create_task(checkpoint_and_disconnect(vc))
 
         try:
             await self.container.shutdown()

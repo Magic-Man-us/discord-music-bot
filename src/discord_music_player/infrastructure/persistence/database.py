@@ -133,6 +133,8 @@ EXPECTED_SCHEMA = ExpectedSchema(
             "last_activity",
             "playback_started_at",
             "playback_paused_at",
+            "playback_checkpoint_at",
+            "playback_channel_id",
         ],
         _TABLE_QUEUE_TRACKS: [
             "id",
@@ -341,6 +343,8 @@ class Database:
         _migration_columns = [
             ("guild_sessions", "playback_started_at", _SQLiteType.TEXT),
             ("guild_sessions", "playback_paused_at", _SQLiteType.TEXT),
+            ("guild_sessions", "playback_checkpoint_at", _SQLiteType.TEXT),
+            ("guild_sessions", "playback_channel_id", _SQLiteType.INTEGER),
             (_TABLE_QUEUE_TRACKS, "artist", _SQLiteType.TEXT),
             (_TABLE_QUEUE_TRACKS, "uploader", _SQLiteType.TEXT),
             (_TABLE_QUEUE_TRACKS, "like_count", _SQLiteType.INTEGER),

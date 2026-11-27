@@ -67,6 +67,13 @@ class SessionRepository(ABC):
         ...
 
     @abstractmethod
+    async def save_recovery_state(
+        self, session: GuildPlaybackSession, *, restored: bool = False
+    ) -> None:
+        """Persist the playback clock without replacing queued entries or queue settings."""
+        ...
+
+    @abstractmethod
     async def delete(self, guild_id: DiscordSnowflake) -> bool:
         """Delete a session by guild ID."""
         ...

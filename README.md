@@ -145,6 +145,10 @@ All settings use Pydantic nested delimiter format (`SECTION__KEY=value`).
 
 ### Music
 
+Anyone in the server can use `/queue`, `/current`, `/played`, and `/user_history` from text chat, even without joining voice. To control playback or change the queue, join the bot’s voice channel. When the bot is disconnected, `/play` can start playback in your channel.
+
+On a graceful restart, the bot saves the track position, queue, voice channel, and paused state. It waits for a listener in the saved channel and retries if reconnecting fails. A paused track stays paused until someone uses `/resume`. Older sessions without a saved channel require manual playback.
+
 | Command | Description |
 |---------|-------------|
 | `/play <query>` | Play a song by URL or search query |

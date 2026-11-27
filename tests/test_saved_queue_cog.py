@@ -11,7 +11,6 @@ from discord_music_player.domain.music.entities import Track
 from discord_music_player.domain.music.wrappers import TrackId
 from discord_music_player.infrastructure.discord.cogs.saved_queue_cog import SavedQueueCog
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -89,7 +88,6 @@ def interaction() -> MagicMock:
     return _make_interaction()
 
 
-GUARD_PATH = "discord_music_player.infrastructure.discord.cogs.saved_queue_cog.ensure_user_in_voice_and_warm"
 VOICE_PATH = "discord_music_player.infrastructure.discord.cogs.saved_queue_cog.ensure_voice"
 
 
@@ -109,8 +107,8 @@ class TestSaveQueue:
         session.queue = tracks[1:]
         container.session_repository.get = AsyncMock(return_value=session)
 
-        with patch(GUARD_PATH, new_callable=AsyncMock, return_value=True):
-            await cog.save_queue.callback(cog, interaction, name="my playlist")
+        interaction.user.voice = None
+        await cog.save_queue.callback(cog, interaction, name="my playlist")
 
         container.saved_queue_repository.save.assert_awaited_once()
         call_kwargs = container.saved_queue_repository.save.call_args[1]
@@ -128,8 +126,8 @@ class TestSaveQueue:
         session.has_tracks = False
         container.session_repository.get = AsyncMock(return_value=session)
 
-        with patch(GUARD_PATH, new_callable=AsyncMock, return_value=True):
-            await cog.save_queue.callback(cog, interaction, name="empty")
+        interaction.user.voice = None
+        await cog.save_queue.callback(cog, interaction, name="empty")
 
         container.saved_queue_repository.save.assert_not_awaited()
         msg = interaction.response.send_message.call_args[0][0]
@@ -146,8 +144,8 @@ class TestSaveQueue:
         container.session_repository.get = AsyncMock(return_value=session)
         container.saved_queue_repository.save = AsyncMock(return_value=False)
 
-        with patch(GUARD_PATH, new_callable=AsyncMock, return_value=True):
-            await cog.save_queue.callback(cog, interaction, name="overflow")
+        interaction.user.voice = None
+        await cog.save_queue.callback(cog, interaction, name="overflow")
 
         msg = interaction.response.send_message.call_args[0][0]
         assert "Too many" in msg or "Delete" in msg

@@ -712,6 +712,21 @@ class TestSeekCommand:
         cog.container.playback_service.seek_playback.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("timestamp", ["1:30", "+10m"])
+    async def test_seek_from_other_room_is_refused_before_playback(self, timestamp):
+        member = make_member()
+        member.voice = make_voice_state(channel=make_voice_channel(10, members=[member]))
+        interaction = make_interaction(user=member, guild_id=42, bot_voice_channel_id=20)
+        cog = _make_cog()
+
+        await cog.seek.callback(cog, interaction, timestamp=timestamp)
+
+        assert "Join my voice channel" in interaction.response.send_message.call_args.args[0]
+        interaction.response.defer.assert_not_awaited()
+        cog.container.playback_service.seek_relative.assert_not_awaited()
+        cog.container.playback_service.seek_playback.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_happy_path_calls_seek_service(self):
         member, interaction = _interaction_in_voice()
         cog = _make_cog()
@@ -907,6 +922,22 @@ class TestSimpleCommandSuccessMessages:
 
 
 class TestPlayCommandTimestamp:
+    @pytest.mark.asyncio
+    async def test_play_from_other_room_cannot_move_bot_or_enqueue(self):
+        member = make_member()
+        member.voice = make_voice_state(channel=make_voice_channel(10, members=[member]))
+        interaction = make_interaction(
+            user=member, guild_id=42, bot_voice_channel_id=20, response_done=True
+        )
+        cog = _make_cog()
+
+        await cog.play.callback(cog, interaction, query="a song")
+
+        assert "Join my voice channel" in interaction.followup.send.call_args.args[0]
+        cog.container.audio_resolver.resolve.assert_not_awaited()
+        assert cog.container.voice_adapter.ensure_connected_calls == []
+
+
     @pytest.mark.asyncio
     async def test_invalid_timestamp_rejects(self):
         member, interaction = _interaction_in_voice()
