@@ -18,6 +18,7 @@ from ...application.interfaces.stream_probe import StreamProbe
 from ...config.settings import AudioSettings
 from ...domain.music.entities import PlaylistEntry, PlaylistPreview, Track
 from ...domain.music.wrappers import TrackId
+from ...domain.shared.constants import PlaylistConstants
 from ...domain.shared.enums import YtDlpJsRuntime, YtDlpPlayerClient
 from ...domain.shared.types import (
     HttpUrlStr,
@@ -295,9 +296,15 @@ class YtDlpResolver(AudioResolver):
             logger.warning("Failed to search for %r: %s", query, e)
             return []
 
-    def _extract_playlist_sync(self, url: HttpUrlStr) -> YtDlpExtractResult:
+    def _extract_playlist_sync(
+        self, url: HttpUrlStr, *, start: int = 1, count: int = PlaylistConstants.MAX_PLAYLIST_TRACKS
+    ) -> YtDlpExtractResult:
         try:
-            with YoutubeDL(params=cast(Any, self._get_playlist_opts().model_dump())) as ydl:
+            params = self._get_playlist_opts().model_dump()
+            params["playlist_items"] = (
+                f"{start}:{start + min(count, PlaylistConstants.MAX_PLAYLIST_TRACKS) - 1}"
+            )
+            with YoutubeDL(params=cast(Any, params)) as ydl:
                 data = ydl.extract_info(url, download=False)
                 return self._parse_extract_result(data)
         except YoutubeDLError as e:
@@ -397,10 +404,14 @@ class YtDlpResolver(AudioResolver):
             logger.exception("Playlist extraction failed for %s", url)
             return []
 
-    async def preview_playlist(self, url: HttpUrlStr) -> PlaylistPreview:
+    async def preview_playlist(
+        self, url: HttpUrlStr, *, start: int = 1, count: int = PlaylistConstants.MAX_PLAYLIST_TRACKS
+    ) -> PlaylistPreview:
         try:
             async with asyncio.timeout(EXTRACT_TIMEOUT):
-                extract = await asyncio.to_thread(self._extract_playlist_sync, url)
+                extract = await asyncio.to_thread(
+                    self._extract_playlist_sync, url, start=start, count=count
+                )
 
             entries: list[PlaylistEntry] = []
             for entry in extract.entries:

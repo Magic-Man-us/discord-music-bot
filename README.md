@@ -157,6 +157,7 @@ On a graceful restart, the bot saves the track position, queue, voice channel, a
 | `/stop` | Stop playback and clear the queue |
 | `/pause` | Pause the current track |
 | `/resume` | Resume paused playback |
+| `/playlist load <name> [count] [start] [shuffle]` | Load 10 saved tracks by default, up to 50 per request. Use `start:11` to continue after the first 10. |
 | `/queue [page]` | Show the current queue |
 | `/current` | Show the currently playing track |
 | `/shuffle` | Shuffle the queue |

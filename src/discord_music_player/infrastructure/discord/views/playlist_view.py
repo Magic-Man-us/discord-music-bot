@@ -43,7 +43,7 @@ def build_playlist_embed(entries: list[PlaylistEntry]) -> discord.Embed:
     """Build an embed showing playlist tracks for selection."""
     embed = discord.Embed(
         title="Playlist Preview",
-        description=f"Found **{len(entries)}** tracks in playlist. Select which to add:",
+        description=f"Previewing **{min(len(entries), PlaylistConstants.MAX_PLAYLIST_TRACKS)}** tracks. Select which to add:",
         color=discord.Color.blue(),
     )
 

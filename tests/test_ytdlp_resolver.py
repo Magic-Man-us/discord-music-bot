@@ -605,8 +605,9 @@ class TestPlaylistExtraction:
             "discord_music_player.infrastructure.audio.ytdlp_resolver.YoutubeDL"
         ) as mock_ydl:
             mock_ydl.return_value.__enter__.return_value.extract_info.return_value = mock_data
-            result = resolver._extract_playlist_sync(url)
+            result = resolver._extract_playlist_sync(url, start=101, count=3)
 
+        assert mock_ydl.call_args.kwargs["params"]["playlist_items"] == "101:103"
         assert len(result.entries) == 2
         assert result.entries[0].title == "Song 1"
         assert result.entries[1].title == "Song 2"

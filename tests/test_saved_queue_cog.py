@@ -179,6 +179,31 @@ class TestLoadQueue:
         assert "4" in msg
         assert "my playlist" in msg
 
+    @pytest.mark.parametrize(("options", "first", "size"), [
+        ({}, 0, 10),
+        ({"start": 11, "count": 50}, 10, 50),
+        ({"start": 120}, 119, 1),
+        ({"start": 121}, 120, 0),
+    ])
+    async def test_large_playlist_loads_only_requested_batch(
+        self, cog, interaction, container, options, first, size
+    ):
+        tracks = [_make_track(f"id{i}", f"Song {i}") for i in range(120)]
+        saved = MagicMock()
+        saved.to_tracks.return_value = tracks
+        container.saved_queue_repository.get = AsyncMock(return_value=saved)
+        batch = container.queue_service.enqueue_batch
+        batch.return_value.enqueued = size
+        batch.return_value.should_start = False
+        with patch(VOICE_PATH, new_callable=AsyncMock, return_value=True):
+            await cog.load_queue.callback(cog, interaction, name="mix", **options)
+        if size:
+            assert batch.await_args.kwargs["tracks"] == tracks[first:first + size]
+        else:
+            batch.assert_not_awaited()
+        if not options:
+            assert "start:11" in interaction.followup.send.await_args.args[0]
+
     @pytest.mark.asyncio
     async def test_load_not_found(
         self, cog: SavedQueueCog, interaction: MagicMock, container: MagicMock
@@ -208,7 +233,7 @@ class TestLoadQueue:
 
         with (
             patch(VOICE_PATH, new_callable=AsyncMock, return_value=True),
-            patch("discord_music_player.infrastructure.discord.cogs.saved_queue_cog.random.shuffle") as mock_shuffle,
+            patch("discord_music_player.utils.playlist_select.random.shuffle") as mock_shuffle,
         ):
             await cog.load_queue.callback(cog, interaction, name="mix", shuffle=True)
 

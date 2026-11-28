@@ -789,13 +789,23 @@ class PlaybackCog(BaseCog):
         the existing ``PlaylistView`` is shown.
         """
         resolver = self.container.audio_resolver
-        preview = await resolver.preview_playlist(url)
+        auto_enqueue = count is not None or start is not None or shuffle
+        limit = (
+            (count or PlaylistConstants.EXTERNAL_PLAYLIST_DEFAULT_COUNT)
+            if auto_enqueue
+            else PlaylistConstants.MAX_PLAYLIST_TRACKS
+        )
+        preview = await resolver.preview_playlist(url, start=start or 1, count=limit)
 
         if not preview.entries:
-            await interaction.followup.send("That playlist appears to be empty.", ephemeral=True)
+            message = (
+                f"No tracks found at playlist position {start}."
+                if start
+                else "That playlist appears to be empty."
+            )
+            await interaction.followup.send(message, ephemeral=True)
             return
 
-        auto_enqueue = count is not None or start is not None or shuffle
         if auto_enqueue:
             await self._auto_enqueue_youtube_playlist(
                 interaction,
@@ -832,27 +842,10 @@ class PlaybackCog(BaseCog):
 
         assert interaction.guild is not None
 
-        selected, slice_info = select_playlist_items(
-            preview.entries, start=start, count=count, shuffle=shuffle
-        )
-        if not selected:
-            await send_ephemeral(
-                interaction,
-                f"`start={slice_info.start}` is past the end of the playlist "
-                f"({slice_info.total} tracks).",
-            )
-            return
-
-        self.logger.info(
-            "YouTube playlist: enqueuing %d/%d tracks (start=%d shuffle=%s) for guild %s",
-            len(selected),
-            slice_info.total,
-            slice_info.start,
-            slice_info.shuffled,
-            interaction.guild.id,
-        )
+        selected, _ = select_playlist_items(preview.entries, count=count, shuffle=shuffle)
         status_msg = await interaction.followup.send(
-            _format_slice_status("YouTube playlist", slice_info, count),
+            f"Queueing **{len(selected)}** tracks from YouTube starting at #{start or 1}. "
+            "Resolving on YouTube…",
             ephemeral=True,
             wait=True,
         )

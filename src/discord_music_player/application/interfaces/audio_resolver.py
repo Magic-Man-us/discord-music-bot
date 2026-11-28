@@ -5,6 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
+from ...domain.shared.constants import PlaylistConstants
 from ...domain.shared.types import HttpUrlStr, NonEmptyStr, PositiveInt
 
 if TYPE_CHECKING:
@@ -35,7 +36,9 @@ class AudioResolver(ABC):
         ...
 
     @abstractmethod
-    async def preview_playlist(self, url: HttpUrlStr) -> PlaylistPreview:
+    async def preview_playlist(
+        self, url: HttpUrlStr, *, start: int = 1, count: int = PlaylistConstants.MAX_PLAYLIST_TRACKS
+    ) -> PlaylistPreview:
         """Extract playlist title + lightweight track metadata, no stream resolution."""
         ...
 

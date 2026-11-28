@@ -1269,6 +1269,9 @@ class TestHandlePlaylist:
         )
         cog = _make_cog(container)
         await cog._handle_playlist(interaction, "https://yt/pl")
+        container.audio_resolver.preview_playlist.assert_awaited_once_with(
+            "https://yt/pl", start=1, count=50
+        )
         msg = interaction.followup.send.call_args.args[0]
         assert "empty" in msg.lower()
 
@@ -1289,35 +1292,23 @@ class TestHandlePlaylist:
         )
         cog = _make_cog(container)
         cog._auto_enqueue_youtube_playlist = AsyncMock()
-        await cog._handle_playlist(interaction, "https://yt/pl", count=3)
+        await cog._handle_playlist(interaction, "https://yt/pl", count=3, start=101)
+        container.audio_resolver.preview_playlist.assert_awaited_once_with("https://yt/pl", start=101, count=3)
         cog._auto_enqueue_youtube_playlist.assert_awaited_once()
 
 
 class TestAutoEnqueueYouTubePlaylist:
     @pytest.mark.asyncio
     async def test_empty_selection_warns_about_start_offset(self):
-        from discord_music_player.domain.music.entities import (
-            PlaylistEntry,
-            PlaylistPreview,
-        )
+        from discord_music_player.domain.music.entities import PlaylistPreview
 
         member, interaction = _interaction_in_voice()
         container = _container()
         cog = _make_cog(container)
-        # Use a real-ish preview but force start past the end
-        preview = PlaylistPreview(
-            entries=[PlaylistEntry(title="E", url="https://yt/e")],
-            title="Pl",
-        )
-        await cog._auto_enqueue_youtube_playlist(
-            interaction, preview=preview, count=None, start=999, shuffle=False
-        )
-        # Either a response or ephemeral via guard — find the call
-        if interaction.response.send_message.called:
-            sent = interaction.response.send_message.call_args.args[0]
-        else:
-            sent = interaction.followup.send.call_args.args[0]
-        assert "past the end" in sent
+        container.audio_resolver.preview_playlist = AsyncMock(return_value=PlaylistPreview(entries=[]))
+        await cog._handle_playlist(interaction, "https://yt/pl", start=999)
+        container.audio_resolver.preview_playlist.assert_awaited_once_with("https://yt/pl", start=999, count=10)
+        assert "position 999" in interaction.followup.send.call_args.args[0]
 
     @pytest.mark.asyncio
     async def test_success_routes_to_finalize_playlist_import(self):
