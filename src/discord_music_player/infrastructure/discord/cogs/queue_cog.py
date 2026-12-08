@@ -23,8 +23,14 @@ from .base_cog import BaseCog
 
 
 class QueueCog(BaseCog):
-    @app_commands.command(
-        name="queue", description="See what's playing now and what's coming up next."
+    queue_group = app_commands.Group(
+        name="queue",
+        description="View and edit the queue.",
+        guild_only=True,
+    )
+
+    @queue_group.command(
+        name="view", description="See what's playing now and what's coming up next."
     )
     @app_commands.guild_only()
     @app_commands.describe(page="Page number")
@@ -75,7 +81,7 @@ class QueueCog(BaseCog):
 
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @app_commands.command(name="shuffle", description="Shuffle the queue.")
+    @queue_group.command(name="shuffle", description="Shuffle the queue.")
     @app_commands.guild_only()
     async def shuffle(self, interaction: discord.Interaction) -> None:
         if not await ensure_user_in_voice_and_warm(
@@ -94,8 +100,8 @@ class QueueCog(BaseCog):
         else:
             await interaction.response.send_message("Not enough tracks to shuffle.", ephemeral=True)
 
-    @app_commands.command(
-        name="shuffle_history",
+    @queue_group.command(
+        name="requeue",
         description="Re-queue everything that's been played before, shuffled.",
     )
     @app_commands.guild_only()
@@ -130,8 +136,8 @@ class QueueCog(BaseCog):
             ephemeral=True,
         )
 
-    @app_commands.command(
-        name="shuffle_user_history",
+    @queue_group.command(
+        name="requeue-user",
         description="Re-queue a shuffled mix of tracks played by a specific user.",
     )
     @app_commands.guild_only()
@@ -205,7 +211,7 @@ class QueueCog(BaseCog):
             ephemeral=True,
         )
 
-    @app_commands.command(
+    @queue_group.command(
         name="remove", description="Remove a specific track from the queue by its position number."
     )
     @app_commands.guild_only()
@@ -235,7 +241,7 @@ class QueueCog(BaseCog):
                 ephemeral=True,
             )
 
-    @app_commands.command(
+    @queue_group.command(
         name="move", description="Rearrange the queue — move a track from one position to another."
     )
     @app_commands.guild_only()
@@ -267,11 +273,11 @@ class QueueCog(BaseCog):
             await self._refresh_next_up(interaction.guild.id)
         else:
             await interaction.response.send_message(
-                "Invalid position(s). Check the queue with `/queue`.",
+                "Invalid position(s). Check the queue with `/queue view`.",
                 ephemeral=True,
             )
 
-    @app_commands.command(
+    @queue_group.command(
         name="clear",
         description="Remove all tracks from the queue (keeps the current song playing).",
     )

@@ -43,7 +43,13 @@ class AnalyticsCog(BaseCog):
         else:
             await interaction.followup.send(embed=embed)
 
-    @app_commands.command(name="stats", description="Show server music statistics")
+    stats_group = app_commands.Group(
+        name="stats",
+        description="Music statistics and leaderboards.",
+        guild_only=True,
+    )
+
+    @stats_group.command(name="server", description="Show server music statistics")
     @app_commands.guild_only()
     async def stats(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
@@ -103,7 +109,7 @@ class AnalyticsCog(BaseCog):
 
     # -- Leaderboards --
 
-    @app_commands.command(name="top", description="Show leaderboards")
+    @stats_group.command(name="top", description="Show leaderboards")
     @app_commands.describe(category="What to rank", period="Time range")
     @app_commands.choices(
         category=[
@@ -205,7 +211,7 @@ class AnalyticsCog(BaseCog):
 
     # -- Personal stats --
 
-    @app_commands.command(name="mystats", description="Show your personal music stats")
+    @stats_group.command(name="me", description="Show your personal music stats")
     @app_commands.guild_only()
     async def mystats(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
@@ -334,7 +340,7 @@ class AnalyticsCog(BaseCog):
 
     # -- Activity charts --
 
-    @app_commands.command(name="activity", description="Show listening activity over time")
+    @stats_group.command(name="activity", description="Show listening activity over time")
     @app_commands.describe(period="Time period to analyze")
     @app_commands.choices(
         period=[

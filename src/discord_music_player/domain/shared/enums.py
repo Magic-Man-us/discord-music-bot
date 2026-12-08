@@ -25,7 +25,7 @@ class AutoDJAction(StrEnum):
 
 
 class PlaymineAction(StrEnum):
-    """Toggle states for the /playmine command (live activity mirror)."""
+    """Toggle states for the /follow command (live activity mirror)."""
 
     ON = "on"
     OFF = "off"

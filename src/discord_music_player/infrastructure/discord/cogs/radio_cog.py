@@ -28,6 +28,10 @@ if TYPE_CHECKING:
     from ....config.container import Container
 
 
+def _action_choice(action: RadioAction | AutoDJAction | PlaymineAction) -> app_commands.Choice[str]:
+    return app_commands.Choice(name=action.value, value=action)
+
+
 class RadioCog(BaseCog):
     def __init__(self, bot: commands.Bot, container: Container) -> None:
         super().__init__(bot, container)
@@ -67,23 +71,65 @@ class RadioCog(BaseCog):
         msg = await channel.send(embed=embed, view=view)
         view.set_message(msg)
 
-    @app_commands.command(
+    radio_group = app_commands.Group(
         name="radio",
+        description="AI radio and Auto-DJ.",
+        guild_only=True,
+    )
+    follow_group = app_commands.Group(
+        name="follow",
+        description="Mirror your live Spotify/Apple Music activity into the queue.",
+        guild_only=True,
+    )
+
+    @radio_group.command(
+        name="start",
         description="AI radio — auto-queues similar songs based on what's playing.",
     )
-    @app_commands.guild_only()
     @app_commands.describe(
-        action="Turn radio on or off (default: on)",
-        count="How many songs to queue (skips the selection menu)",
         query="Seed with a specific song instead of what's currently playing",
+        count="How many songs to queue (skips the selection menu)",
     )
-    @app_commands.choices(
-        action=[
-            app_commands.Choice(name=RadioAction.ON.value, value=RadioAction.ON),
-            app_commands.Choice(name=RadioAction.OFF.value, value=RadioAction.OFF),
-        ]
+    async def radio_start(
+        self,
+        interaction: discord.Interaction,
+        query: str | None = None,
+        count: app_commands.Range[int, 1, 10] | None = None,
+    ) -> None:
+        await self._radio(interaction, action=None, count=count, query=query)
+
+    @radio_group.command(name="stop", description="Turn AI radio off.")
+    async def radio_stop(self, interaction: discord.Interaction) -> None:
+        await self._radio(interaction, action=_action_choice(RadioAction.OFF))
+
+    @radio_group.command(
+        name="auto",
+        description="Auto-DJ — when on, AI radio kicks in once the queue empties.",
     )
-    async def radio(
+    @app_commands.describe(enabled="Turn Auto-DJ on or off")
+    async def radio_auto(self, interaction: discord.Interaction, enabled: bool) -> None:
+        action = AutoDJAction.ON if enabled else AutoDJAction.OFF
+        await self._dj(interaction, action=_action_choice(action))
+
+    @follow_group.command(
+        name="start",
+        description="Mirror your live Spotify/Apple Music activity into the queue.",
+    )
+    @app_commands.describe(
+        count="How many songs to follow before auto-stopping (default: 5)",
+    )
+    async def follow_start(
+        self,
+        interaction: discord.Interaction,
+        count: (app_commands.Range[int, 1, LimitConstants.FOLLOW_TRACKS_HARD_CAP] | None) = None,
+    ) -> None:
+        await self._playmine(interaction, action=_action_choice(PlaymineAction.ON), count=count)
+
+    @follow_group.command(name="stop", description="Stop mirroring your live activity.")
+    async def follow_stop(self, interaction: discord.Interaction) -> None:
+        await self._playmine(interaction, action=_action_choice(PlaymineAction.OFF))
+
+    async def _radio(
         self,
         interaction: discord.Interaction,
         action: app_commands.Choice[str] | None = None,
@@ -223,19 +269,7 @@ class RadioCog(BaseCog):
 
         return True
 
-    @app_commands.command(
-        name="dj",
-        description="Auto-DJ — when on, AI radio kicks in once the queue empties.",
-    )
-    @app_commands.guild_only()
-    @app_commands.describe(action="Turn Auto-DJ on or off")
-    @app_commands.choices(
-        action=[
-            app_commands.Choice(name=AutoDJAction.ON.value, value=AutoDJAction.ON),
-            app_commands.Choice(name=AutoDJAction.OFF.value, value=AutoDJAction.OFF),
-        ]
-    )
-    async def dj(
+    async def _dj(
         self,
         interaction: discord.Interaction,
         action: app_commands.Choice[str],
@@ -266,22 +300,7 @@ class RadioCog(BaseCog):
             ephemeral=True,
         )
 
-    @app_commands.command(
-        name="playmine",
-        description="Mirror your live Spotify/Apple Music activity into the queue.",
-    )
-    @app_commands.guild_only()
-    @app_commands.describe(
-        action="Turn live mirror on or off",
-        count="How many songs to follow before auto-stopping (default: 5)",
-    )
-    @app_commands.choices(
-        action=[
-            app_commands.Choice(name=PlaymineAction.ON.value, value=PlaymineAction.ON),
-            app_commands.Choice(name=PlaymineAction.OFF.value, value=PlaymineAction.OFF),
-        ]
-    )
-    async def playmine(
+    async def _playmine(
         self,
         interaction: discord.Interaction,
         action: app_commands.Choice[str],

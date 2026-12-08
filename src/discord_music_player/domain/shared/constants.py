@@ -172,7 +172,7 @@ class LimitConstants:
 
     # /dj follow — default number of distinct tracks to mirror before auto-stop
     MAX_FOLLOW_TRACKS = 5
-    # Upper bound a user may request via the /playmine count option
+    # Upper bound a user may request via the /follow start count option
     FOLLOW_TRACKS_HARD_CAP = 25
 
     # Discord limits

@@ -180,7 +180,12 @@ class InfoCog(BaseCog):
     # Commands
     # ─────────────────────────────────────────────────────────────────
 
-    @commands.hybrid_command(name="serverinfo", description="Show server information.")
+    @commands.hybrid_group(name="info", description="Server and user information.")
+    async def info_group(self, ctx: commands.Context) -> None:
+        if ctx.invoked_subcommand is None:
+            await ctx.send_help(ctx.command)
+
+    @info_group.command(name="server", description="Show server information.")
     @commands.guild_only()
     async def serverinfo(self, ctx: commands.Context) -> None:
         if ctx.guild is None:
@@ -248,7 +253,7 @@ class InfoCog(BaseCog):
                 features += f" (+{len(guild.features) - UIConstants.MAX_DISPLAY_FEATURES} more)"
             embed.add_field(name="Features", value=features or "-", inline=False)
 
-    @commands.hybrid_command(name="userinfo", description="Show user information.")
+    @info_group.command(name="user", description="Show user information.")
     @app_commands.describe(user="The user to get info about (defaults to you)")
     async def userinfo(
         self, ctx: commands.Context, user: discord.User | discord.Member | None = None
@@ -257,7 +262,7 @@ class InfoCog(BaseCog):
         embed = self._build_user_info_embed(target, include_roles=False)
         await ctx.send(embed=embed, ephemeral=True)
 
-    @commands.hybrid_command(name="avatar", description="Show user's avatar.")
+    @info_group.command(name="avatar", description="Show user's avatar.")
     @app_commands.describe(user="The user to get avatar of (defaults to you)")
     async def avatar(
         self, ctx: commands.Context, user: discord.User | discord.Member | None = None
