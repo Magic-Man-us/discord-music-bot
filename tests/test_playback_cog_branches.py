@@ -1270,31 +1270,67 @@ class TestHandlePlaylist:
         cog = _make_cog(container)
         await cog._handle_playlist(interaction, "https://yt/pl")
         container.audio_resolver.preview_playlist.assert_awaited_once_with(
-            "https://yt/pl", start=1, count=50
+            "https://yt/pl", start=1, count=10
         )
         msg = interaction.followup.send.call_args.args[0]
         assert "empty" in msg.lower()
 
-    @pytest.mark.asyncio
-    async def test_auto_enqueue_route_when_count_specified(self):
-        from discord_music_player.domain.music.entities import (
-            PlaylistEntry,
-            PlaylistPreview,
-        )
+    @pytest.mark.parametrize(
+        ("options", "button", "first", "size", "shuffled"),
+        [
+            ({}, "Add All", 1, 10, False),
+            ({}, "Shuffle All", 1, 10, True),
+            ({"start": 11}, None, 11, 10, False),
+            ({"shuffle": True}, None, 1, 10, True),
+            ({"start": 17, "count": 25}, None, 17, 25, False),
+            ({"count": 50}, None, 1, 50, False),
+        ],
+    )
+    async def test_play_imports_only_requested_page(
+        self, options, button, first, size, shuffled, monkeypatch
+    ):
+        from discord_music_player.domain.music.entities import PlaylistEntry, PlaylistPreview
 
-        member, interaction = _interaction_in_voice()
+        _, interaction = _interaction_in_voice()
+        interaction.response.edit_message = AsyncMock()
         container = _container()
-        container.audio_resolver.preview_playlist = AsyncMock(
-            return_value=PlaylistPreview(
-                entries=[PlaylistEntry(title=f"E{i}", url=f"https://yt/e{i}") for i in range(5)],
-                title="My Playlist",
-            )
+        resolver = container.audio_resolver
+        resolver.is_url.return_value = True
+        resolver.is_playlist.return_value = True
+        entries = [
+            PlaylistEntry(title=f"Track {i}", url=f"https://yt/{i}")
+            for i in range(first, first + 120)
+        ]
+        resolver.preview_playlist = AsyncMock(return_value=PlaylistPreview(entries=entries))
+        resolver.resolve_many = AsyncMock(
+            side_effect=lambda urls: [_track(url.rsplit("/", 1)[-1]) for url in urls]
+        )
+        monkeypatch.setattr(
+            "discord_music_player.utils.playlist_select.random.shuffle", list.reverse
         )
         cog = _make_cog(container)
-        cog._auto_enqueue_youtube_playlist = AsyncMock()
-        await cog._handle_playlist(interaction, "https://yt/pl", count=3, start=101)
-        container.audio_resolver.preview_playlist.assert_awaited_once_with("https://yt/pl", start=101, count=3)
-        cog._auto_enqueue_youtube_playlist.assert_awaited_once()
+        url = "https://www.youtube.com/playlist?list=PLexample"
+        await cog.play.callback(cog, interaction, query=url, **options)
+        resolver.preview_playlist.assert_awaited_once_with(url, start=first, count=size)
+
+        if button:
+            resolver.resolve_many.assert_not_awaited()
+            preview = interaction.followup.send.await_args.kwargs
+            rows = [line for field in preview["embed"].fields for line in field.value.splitlines()]
+            assert len(rows) == size
+            assert all(entry.title in row for entry, row in zip(entries[:size], rows, strict=True))
+            control = next(
+                item for item in preview["view"].children
+                if isinstance(item, discord.ui.Button) and item.label == button
+            )
+            await control.callback(interaction)
+
+        selected = entries[:size]
+        if shuffled:
+            selected.reverse()
+        resolver.resolve_many.assert_awaited_once_with([entry.url for entry in selected])
+        tracks = container.queue_service.enqueue_batch.await_args.kwargs["tracks"]
+        assert [track.webpage_url for track in tracks] == [entry.url for entry in selected]
 
 
 class TestAutoEnqueueYouTubePlaylist:

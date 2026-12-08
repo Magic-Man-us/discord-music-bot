@@ -6,7 +6,13 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
 from ...domain.shared.constants import PlaylistConstants
-from ...domain.shared.types import HttpUrlStr, NonEmptyStr, PositiveInt
+from ...domain.shared.types import (
+    HttpUrlStr,
+    NonEmptyStr,
+    PlaylistImportCount,
+    PlaylistStartIndex,
+    PositiveInt,
+)
 
 if TYPE_CHECKING:
     from ...domain.music.entities import PlaylistPreview, Track
@@ -31,13 +37,23 @@ class AudioResolver(ABC):
         ...
 
     @abstractmethod
-    async def extract_playlist(self, url: HttpUrlStr) -> list[Track]:
-        """Extract all tracks from a playlist URL."""
+    async def extract_playlist(
+        self,
+        url: HttpUrlStr,
+        *,
+        start: PlaylistStartIndex = 1,
+        count: PlaylistImportCount = PlaylistConstants.EXTERNAL_PLAYLIST_DEFAULT_COUNT,
+    ) -> list[Track]:
+        """Resolve the requested playlist window to playable tracks."""
         ...
 
     @abstractmethod
     async def preview_playlist(
-        self, url: HttpUrlStr, *, start: int = 1, count: int = PlaylistConstants.MAX_PLAYLIST_TRACKS
+        self,
+        url: HttpUrlStr,
+        *,
+        start: PlaylistStartIndex = 1,
+        count: PlaylistImportCount = PlaylistConstants.EXTERNAL_PLAYLIST_DEFAULT_COUNT,
     ) -> PlaylistPreview:
         """Extract playlist title + lightweight track metadata, no stream resolution."""
         ...

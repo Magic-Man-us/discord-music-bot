@@ -790,11 +790,7 @@ class PlaybackCog(BaseCog):
         """
         resolver = self.container.audio_resolver
         auto_enqueue = count is not None or start is not None or shuffle
-        limit = (
-            (count or PlaylistConstants.EXTERNAL_PLAYLIST_DEFAULT_COUNT)
-            if auto_enqueue
-            else PlaylistConstants.MAX_PLAYLIST_TRACKS
-        )
+        limit = count or PlaylistConstants.EXTERNAL_PLAYLIST_DEFAULT_COUNT
         preview = await resolver.preview_playlist(url, start=start or 1, count=limit)
 
         if not preview.entries:

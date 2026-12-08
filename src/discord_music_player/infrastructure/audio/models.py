@@ -29,6 +29,8 @@ from ...domain.shared.types import (
     NonNegativeInt,
     OptionalHttpUrlStr,
     OptionalNonEmptyStr,
+    PlaylistImportCount,
+    PlaylistStartIndex,
     PositiveInt,
 )
 
@@ -200,6 +202,17 @@ JsRuntimeWire = dict[str, dict[str, str | None]]
 """Serialized ``js_runtimes`` as yt-dlp expects it: ``{"node": {"path": "/..."}}``."""
 
 
+class PlaylistWindow(BaseModel):
+    model_config = FrozenModelConfig
+
+    start: PlaylistStartIndex
+    count: PlaylistImportCount
+
+    @property
+    def playlist_items(self) -> str:
+        return f"{self.start}:{self.start + self.count - 1}"
+
+
 class YtDlpOpts(BaseModel):
     """Typed yt-dlp configuration options passed to YoutubeDL."""
 
@@ -208,6 +221,7 @@ class YtDlpOpts(BaseModel):
     quiet: bool = True
     noprogress: bool = True
     noplaylist: bool = True
+    playlist_items: NonEmptyStr = "1"
     default_search: NonEmptyStr = "ytsearch"
     forceipv4: bool = True
     retries: PositiveInt = DEFAULT_RETRIES

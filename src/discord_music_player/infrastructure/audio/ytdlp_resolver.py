@@ -24,6 +24,8 @@ from ...domain.shared.types import (
     HttpUrlStr,
     NonEmptyStr,
     PlayerClientList,
+    PlaylistImportCount,
+    PlaylistStartIndex,
     PositiveInt,
 )
 from ...utils.logging import get_logger
@@ -41,6 +43,7 @@ from .models import (
     CacheEntry,
     ExtractorArgs,
     JsRuntimeConfig,
+    PlaylistWindow,
     YouTubeExtractorConfig,
     YtDlpExtractResult,
     YtDlpOpts,
@@ -110,9 +113,13 @@ class YtDlpResolver(AudioResolver):
             self._settings.pot_server_url,
         )
 
-    def _get_playlist_opts(self) -> YtDlpOpts:
+    def _get_playlist_opts(self, window: PlaylistWindow) -> YtDlpOpts:
         return self._base_opts.model_copy(
-            update={"noplaylist": False, "extract_flat": _EXTRACT_FLAT_IN_PLAYLIST}
+            update={
+                "noplaylist": False,
+                "extract_flat": _EXTRACT_FLAT_IN_PLAYLIST,
+                "playlist_items": window.playlist_items,
+            }
         )
 
     def _opts_for_client(self, client: YtDlpPlayerClient) -> YtDlpOpts:
@@ -289,7 +296,8 @@ class YtDlpResolver(AudioResolver):
     def _search_sync(self, query: NonEmptyStr, limit: PositiveInt = 1) -> list[YtDlpTrackInfo]:
         try:
             search_query = f"ytsearch{limit}:{query}"
-            with YoutubeDL(params=cast(Any, self._base_opts.model_dump())) as ydl:
+            opts = self._base_opts.model_copy(update={"playlist_items": f"1:{limit}"})
+            with YoutubeDL(params=cast(Any, opts.model_dump())) as ydl:
                 data = ydl.extract_info(search_query, download=False)
                 return self._parse_extract_result(data).entries
         except YoutubeDLError as e:
@@ -297,14 +305,15 @@ class YtDlpResolver(AudioResolver):
             return []
 
     def _extract_playlist_sync(
-        self, url: HttpUrlStr, *, start: int = 1, count: int = PlaylistConstants.MAX_PLAYLIST_TRACKS
+        self,
+        url: HttpUrlStr,
+        *,
+        start: PlaylistStartIndex = 1,
+        count: PlaylistImportCount = PlaylistConstants.EXTERNAL_PLAYLIST_DEFAULT_COUNT,
     ) -> YtDlpExtractResult:
         try:
-            params = self._get_playlist_opts().model_dump()
-            params["playlist_items"] = (
-                f"{start}:{start + min(count, PlaylistConstants.MAX_PLAYLIST_TRACKS) - 1}"
-            )
-            with YoutubeDL(params=cast(Any, params)) as ydl:
+            opts = self._get_playlist_opts(PlaylistWindow(start=start, count=count))
+            with YoutubeDL(params=cast(Any, opts.model_dump())) as ydl:
                 data = ydl.extract_info(url, download=False)
                 return self._parse_extract_result(data)
         except YoutubeDLError as e:
@@ -379,10 +388,18 @@ class YtDlpResolver(AudioResolver):
             logger.exception("Search failed for %r", query)
             return []
 
-    async def extract_playlist(self, url: HttpUrlStr) -> list[Track]:
+    async def extract_playlist(
+        self,
+        url: HttpUrlStr,
+        *,
+        start: PlaylistStartIndex = 1,
+        count: PlaylistImportCount = PlaylistConstants.EXTERNAL_PLAYLIST_DEFAULT_COUNT,
+    ) -> list[Track]:
         try:
             async with asyncio.timeout(EXTRACT_TIMEOUT):
-                extract = await asyncio.to_thread(self._extract_playlist_sync, url)
+                extract = await asyncio.to_thread(
+                    self._extract_playlist_sync, url, start=start, count=count
+                )
 
             # Flat extraction returns metadata only, so resolve each entry individually
             tracks: list[Track] = []
@@ -405,7 +422,11 @@ class YtDlpResolver(AudioResolver):
             return []
 
     async def preview_playlist(
-        self, url: HttpUrlStr, *, start: int = 1, count: int = PlaylistConstants.MAX_PLAYLIST_TRACKS
+        self,
+        url: HttpUrlStr,
+        *,
+        start: PlaylistStartIndex = 1,
+        count: PlaylistImportCount = PlaylistConstants.EXTERNAL_PLAYLIST_DEFAULT_COUNT,
     ) -> PlaylistPreview:
         try:
             async with asyncio.timeout(EXTRACT_TIMEOUT):

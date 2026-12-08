@@ -151,7 +151,7 @@ On a graceful restart, the bot saves the track position, queue, voice channel, a
 
 | Command | Description |
 |---------|-------------|
-| `/play <query>` | Play a song by URL or search query |
+| `/play <query> [count] [start] [shuffle]` | Play a single song or stream. For a playlist or YouTube mix, preview up to 10 tracks. Specify `count:25` to import 25 (maximum 50). |
 | `/seek <timestamp>` | Jump to a position (`0` to restart, `90`, `1:30`, `1:30:00`) or move relative to the current position (`+10:00` or `+10m` forward, `-10:00` or `-10m` back). |
 | `/skip` | Vote to skip (or force skip with admin) |
 | `/stop` | Stop playback and clear the queue |
