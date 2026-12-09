@@ -455,16 +455,12 @@ class PlaybackCog(BaseCog):
             f"Queued **{result.enqueued}/{len(resolver_queries)}** tracks from {source_label}.",
         )
 
-        # enqueue_batch preserves order and only rejects at the tail when the
-        # queue-size cap is hit, so the first ``result.enqueued`` tracks
-        # match what landed in the queue.
-        enqueued_tracks = tracks[: result.enqueued]
-        if not enqueued_tracks:
+        if not result.accepted_tracks:
             return
 
         prompt = SavePlaylistPromptView(
             container=self.container,
-            tracks=enqueued_tracks,
+            tracks=list(result.accepted_tracks),
             suggested_name=suggested_name,
             requester_id=interaction.user.id,
         )

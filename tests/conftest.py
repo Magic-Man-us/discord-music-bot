@@ -181,6 +181,11 @@ class StubSessionRepo:
         self.save_calls = []
         self.delete_calls = []
 
+    def write(self):
+        from contextlib import nullcontext
+
+        return nullcontext(self)
+
     async def get(self, guild_id):
         return self._sessions.get(guild_id)
 

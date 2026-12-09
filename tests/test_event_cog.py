@@ -688,7 +688,7 @@ class TestVoiceStateUpdate:
         with patch("asyncio.sleep", new_callable=AsyncMock):
             await event_cog._empty_channel_disconnect(mock_guild, 30)
 
-        mock_container.playback_service.cleanup_guild.assert_called_once_with(mock_guild.id)
+        mock_container.playback_service.cleanup_guild.assert_called_once_with(mock_guild.id, only_if_idle=False)
 
     @pytest.mark.asyncio
     async def test_empty_channel_disconnect_cancels_if_rejoined(
@@ -712,6 +712,18 @@ class TestVoiceStateUpdate:
         # playback_service.cleanup_guild should not be called
         if hasattr(event_cog.container, "playback_service"):
             event_cog.container.playback_service.cleanup_guild.assert_not_called()
+
+    async def test_idle_timer_preserves_messages_when_new_tracks_arrive(
+        self, event_cog, mock_guild, mock_container
+    ):
+        event_cog.bot.get_guild.return_value = mock_guild
+        mock_container.playback_service.cleanup_guild = AsyncMock(return_value=False)
+        mock_container.message_state_manager.reset = AsyncMock()
+        await event_cog._idle_disconnect(mock_guild.id, 0)
+        mock_container.playback_service.cleanup_guild.assert_awaited_once_with(
+            mock_guild.id, only_if_idle=True
+        )
+        mock_container.message_state_manager.reset.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_disconnect_and_cleanup_handles_exception(
@@ -751,7 +763,7 @@ class TestFollowModeStop:
 
         await event_cog._on_follow_mode_stopped(FollowModeStopped(guild_id=mock_guild.id))
 
-        mock_container.playback_service.cleanup_guild.assert_awaited_once_with(mock_guild.id)
+        mock_container.playback_service.cleanup_guild.assert_awaited_once_with(mock_guild.id, only_if_idle=False)
         mock_container.message_state_manager.reset.assert_awaited_once_with(mock_guild.id)
 
     @pytest.mark.asyncio

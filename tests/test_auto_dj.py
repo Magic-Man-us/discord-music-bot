@@ -56,7 +56,7 @@ def empty_session() -> GuildPlaybackSession:
 def radio_service() -> MagicMock:
     svc = MagicMock()
     svc.is_enabled = MagicMock(return_value=False)
-    svc.toggle_radio = AsyncMock(
+    svc.enable_if_idle = AsyncMock(
         return_value=RadioEnabled(tracks_added=3, message="Radio enabled.")
     )
     return svc
@@ -333,53 +333,9 @@ class TestDelayedActivate:
     ) -> None:
         await auto_dj._delayed_activate(GUILD_ID, delay=0)
 
-        radio_service.toggle_radio.assert_awaited_once_with(
-            guild_id=GUILD_ID,
-            user_id=seed_track.requested_by_id,
-            user_name=seed_track.requested_by_name,
-        )
+        radio_service.enable_if_idle.assert_awaited_once_with(GUILD_ID, seed_track)
+        session_repo.save.assert_not_awaited()
         playback_service.start_playback.assert_awaited_once_with(GUILD_ID)
-
-    @pytest.mark.asyncio
-    async def test_injects_and_clears_seed_track(
-        self,
-        auto_dj: AutoDJ,
-        session_repo: MagicMock,
-        empty_session: GuildPlaybackSession,
-        seed_track: Track,
-    ) -> None:
-        assert empty_session.current_track is None
-
-        await auto_dj._delayed_activate(GUILD_ID, delay=0)
-
-        # After successful activation, the injected seed should be cleared
-        assert empty_session.current_track is None
-        # Session saved at least twice (inject seed + clear after toggle)
-        assert session_repo.save.await_count >= 2
-
-    @pytest.mark.asyncio
-    async def test_uses_default_requester_when_missing(
-        self,
-        auto_dj: AutoDJ,
-        history_repo: MagicMock,
-        radio_service: MagicMock,
-    ) -> None:
-        track_no_requester = Track(
-            id=TrackId(value="anon-1"),
-            title="Anonymous Track",
-            webpage_url="https://youtube.com/watch?v=anon1",
-            duration_seconds=120,
-        )
-        history_repo.get_recent = AsyncMock(return_value=[track_no_requester])
-
-        await auto_dj._delayed_activate(GUILD_ID, delay=0)
-
-        call_kwargs = radio_service.toggle_radio.call_args.kwargs
-        # DiscordSnowflake requires gt=0, so 0 is not a valid sentinel —
-        # Auto-DJ propagates None when no requester is available.
-        assert call_kwargs["user_id"] is None
-        assert call_kwargs["user_name"] == "Auto-DJ"
-
 
 # ============================================================================
 # Delayed Activation — Guard Conditions (bail-out paths)
@@ -395,7 +351,7 @@ class TestDelayedActivateGuards:
 
         await auto_dj._delayed_activate(GUILD_ID, delay=0)
 
-        radio_service.toggle_radio.assert_not_awaited()
+        radio_service.enable_if_idle.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_aborts_if_session_not_found(
@@ -405,7 +361,7 @@ class TestDelayedActivateGuards:
 
         await auto_dj._delayed_activate(GUILD_ID, delay=0)
 
-        radio_service.toggle_radio.assert_not_awaited()
+        radio_service.enable_if_idle.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_aborts_if_session_has_tracks(
@@ -421,7 +377,7 @@ class TestDelayedActivateGuards:
 
         await auto_dj._delayed_activate(GUILD_ID, delay=0)
 
-        radio_service.toggle_radio.assert_not_awaited()
+        radio_service.enable_if_idle.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_aborts_if_session_has_queued_tracks_only(
@@ -440,7 +396,7 @@ class TestDelayedActivateGuards:
 
         await auto_dj._delayed_activate(GUILD_ID, delay=0)
 
-        radio_service.toggle_radio.assert_not_awaited()
+        radio_service.enable_if_idle.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_aborts_if_ai_unavailable(
@@ -450,7 +406,7 @@ class TestDelayedActivateGuards:
 
         await auto_dj._delayed_activate(GUILD_ID, delay=0)
 
-        radio_service.toggle_radio.assert_not_awaited()
+        radio_service.enable_if_idle.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_aborts_if_no_history(
@@ -460,7 +416,7 @@ class TestDelayedActivateGuards:
 
         await auto_dj._delayed_activate(GUILD_ID, delay=0)
 
-        radio_service.toggle_radio.assert_not_awaited()
+        radio_service.enable_if_idle.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_returns_on_cancellation(self, auto_dj: AutoDJ, radio_service: MagicMock) -> None:
@@ -474,7 +430,7 @@ class TestDelayedActivateGuards:
         ):
             await auto_dj._delayed_activate(GUILD_ID, delay=60)
 
-        radio_service.toggle_radio.assert_not_awaited()
+        radio_service.enable_if_idle.assert_not_awaited()
 
 
 # ============================================================================
@@ -487,7 +443,7 @@ class TestDelayedActivateFailures:
     async def test_does_not_start_playback_when_toggle_fails(
         self, auto_dj: AutoDJ, radio_service: MagicMock, playback_service: MagicMock
     ) -> None:
-        radio_service.toggle_radio = AsyncMock(
+        radio_service.enable_if_idle = AsyncMock(
             return_value=RadioDisabled(message="No recommendations available.")
         )
 
@@ -499,7 +455,7 @@ class TestDelayedActivateFailures:
     async def test_does_not_start_playback_when_zero_tracks_added(
         self, auto_dj: AutoDJ, radio_service: MagicMock, playback_service: MagicMock
     ) -> None:
-        radio_service.toggle_radio = AsyncMock(
+        radio_service.enable_if_idle = AsyncMock(
             return_value=RadioEnabled(
                 tracks_added=0, message="Radio enabled but no tracks resolved."
             )
@@ -513,7 +469,7 @@ class TestDelayedActivateFailures:
     async def test_toggle_exception_is_caught(
         self, auto_dj: AutoDJ, radio_service: MagicMock, playback_service: MagicMock
     ) -> None:
-        radio_service.toggle_radio = AsyncMock(side_effect=RuntimeError("AI exploded"))
+        radio_service.enable_if_idle = AsyncMock(side_effect=RuntimeError("AI exploded"))
 
         # Should not raise
         await auto_dj._delayed_activate(GUILD_ID, delay=0)

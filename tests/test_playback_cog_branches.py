@@ -158,7 +158,7 @@ def _container(**overrides) -> FakeContainer:
     queue_service.enqueue = AsyncMock(return_value=MagicMock(success=True, should_start=False))
     queue_service.enqueue_next = AsyncMock(return_value=MagicMock(success=True))
     queue_service.enqueue_batch = AsyncMock(
-        return_value=BatchEnqueueResult(enqueued=0, should_start=False)
+        return_value=BatchEnqueueResult()
     )
     queue_service.clear = AsyncMock(return_value=0)
 
@@ -1398,7 +1398,7 @@ class TestFinalizePlaylistImport:
         container = _container()
         container.audio_resolver.resolve_many = AsyncMock(return_value=tracks)
         cog = _make_cog(container)
-        cog.enqueue_and_start = AsyncMock(return_value=MagicMock(enqueued=0))
+        cog.enqueue_and_start = AsyncMock(return_value=BatchEnqueueResult())
         await cog._finalize_playlist_import(
             interaction,
             resolver_queries=["https://yt/a", "https://yt/b"],
@@ -1409,23 +1409,39 @@ class TestFinalizePlaylistImport:
         assert interaction.followup.send.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_partial_enqueue_shows_save_prompt(self):
+    async def test_saved_import_contains_only_tracks_accepted_by_queue(
+        self, session_repository, saved_queue_repository
+    ):
+        from discord_music_player.application.services.queue_service import QueueApplicationService
+
         member, interaction = _interaction_in_voice()
-        tracks = [_track("a"), _track("b"), _track("c")]
-        container = _container()
+        member.display_name = "Listener"
+        tracks = [_track("a"), _track("a"), _track("c")]
+        container = _container(
+            queue_service=QueueApplicationService(session_repository=session_repository),
+            session_repository=session_repository,
+            saved_queue_repository=saved_queue_repository,
+        )
         container.audio_resolver.resolve_many = AsyncMock(return_value=tracks)
+        interaction.followup.send = AsyncMock(return_value=AsyncMock())
+        interaction.response.send_modal = AsyncMock()
         cog = _make_cog(container)
-        cog.enqueue_and_start = AsyncMock(return_value=MagicMock(enqueued=2))
-        sent = MagicMock()
-        interaction.followup.send = AsyncMock(return_value=sent)
         await cog._finalize_playlist_import(
             interaction,
-            resolver_queries=["https://yt/a", "https://yt/b", "https://yt/c"],
+            resolver_queries=[track.webpage_url for track in tracks],
             source_label="Test",
             suggested_name="test-pl",
         )
-        # Two followups: confirmation + save prompt
-        assert interaction.followup.send.await_count == 2
+        assert "2/3" in interaction.followup.send.await_args_list[0].args[0]
+        view = interaction.followup.send.await_args.kwargs["view"]
+        await view.save_button.callback(interaction)
+        modal = interaction.response.send_modal.await_args.args[0]
+        modal.name_input._refresh_state(interaction, {"value": "test-pl"})
+        await modal.on_submit(interaction)
+
+        saved = await saved_queue_repository.get(interaction.guild.id, "test-pl")
+        assert saved is not None
+        assert [track.id.value for track in saved.to_tracks()] == ["a", "c"]
 
 
 # =============================================================================

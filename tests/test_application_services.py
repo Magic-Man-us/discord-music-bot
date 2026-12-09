@@ -8,6 +8,7 @@ Tests for:
 Uses mocking to isolate from infrastructure dependencies.
 """
 
+from contextlib import nullcontext
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -16,6 +17,13 @@ from discord_music_player.application.services.queue_models import EnqueueFailur
 from discord_music_player.domain.music.entities import GuildPlaybackSession, Track
 from discord_music_player.domain.music.enums import LoopMode, PlaybackState
 from discord_music_player.domain.music.wrappers import TrackId
+
+
+@pytest.fixture
+def mock_session_repo():
+    repo = AsyncMock()
+    repo.write = MagicMock(side_effect=lambda: nullcontext(repo))
+    return repo
 
 
 @pytest.fixture
@@ -34,11 +42,6 @@ def mock_history_repo():
 
 class TestQueueApplicationServiceEnqueue:
     """Unit tests for QueueApplicationService.enqueue method."""
-
-    @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
 
     @pytest.fixture
     def mock_queue_domain_service(self):
@@ -153,11 +156,6 @@ class TestQueueApplicationServiceEnqueueNext:
     """Unit tests for QueueApplicationService.enqueue_next method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_queue_domain_service(self):
         """Mock queue domain service."""
         return MagicMock()
@@ -205,11 +203,6 @@ class TestQueueApplicationServiceEnqueueNext:
 
 class TestQueueApplicationServiceOperations:
     """Unit tests for QueueApplicationService queue operations."""
-
-    @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
 
     @pytest.fixture
     def mock_queue_domain_service(self):
@@ -332,11 +325,6 @@ class TestQueueApplicationServiceGetQueue:
     """Unit tests for QueueApplicationService.get_queue method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_queue_domain_service(self):
         """Mock queue domain service."""
         return MagicMock()
@@ -406,11 +394,6 @@ class TestQueueApplicationServiceToggleLoop:
     """Unit tests for QueueApplicationService.toggle_loop method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_queue_domain_service(self):
         """Mock queue domain service."""
         return MagicMock()
@@ -450,11 +433,6 @@ class TestQueueApplicationServiceToggleLoop:
 
 class TestPlaybackApplicationServiceStartPlayback:
     """Unit tests for PlaybackApplicationService.start_playback method."""
-
-    @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
 
     @pytest.fixture
     def mock_voice_adapter(self):
@@ -557,11 +535,6 @@ class TestPlaybackApplicationServiceStopPlayback:
     """Unit tests for PlaybackApplicationService.stop_playback method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
@@ -624,11 +597,6 @@ class TestPlaybackApplicationServiceStopPlayback:
 
 class TestPlaybackApplicationServicePauseResume:
     """Unit tests for PlaybackApplicationService pause/resume methods."""
-
-    @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
 
     @pytest.fixture
     def mock_voice_adapter(self):
@@ -729,11 +697,6 @@ class TestPlaybackApplicationServicePauseResume:
 
 class TestPlaybackApplicationServiceSkipTrack:
     """Unit tests for PlaybackApplicationService.skip_track method."""
-
-    @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
 
     @pytest.fixture
     def mock_voice_adapter(self):
@@ -872,11 +835,6 @@ class TestPlaybackApplicationServiceCleanup:
     """Unit tests for PlaybackApplicationService.cleanup_guild method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
@@ -939,11 +897,6 @@ class TestPlaybackApplicationServiceCleanup:
 
 class TestPlaybackApplicationServiceOnVoiceTrackEnd:
     """Unit tests for PlaybackApplicationService._on_voice_track_end method."""
-
-    @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
 
     @pytest.fixture
     def mock_voice_adapter(self):
@@ -1049,11 +1002,6 @@ class TestPlaybackApplicationServiceSetCallback:
     """Unit tests for PlaybackApplicationService.set_track_finished_callback."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
@@ -1102,11 +1050,6 @@ class TestPlaybackApplicationServiceSetCallback:
 
 class TestPlaybackApplicationServiceHandleTrackFinished:
     """Unit tests for PlaybackApplicationService.handle_track_finished method."""
-
-    @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
 
     @pytest.fixture
     def mock_voice_adapter(self):
@@ -1279,11 +1222,6 @@ class TestPlaybackApplicationServiceEnsureStreamUrl:
     """Unit tests for PlaybackApplicationService._ensure_stream_url method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
@@ -1407,11 +1345,6 @@ class TestPlaybackApplicationServiceStartVoicePlayback:
     """Unit tests for PlaybackApplicationService._start_voice_playback method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
@@ -1505,11 +1438,6 @@ class TestPlaybackApplicationServicePauseResumeErrors:
     """Unit tests for PlaybackApplicationService error handling in pause/resume."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
@@ -1588,11 +1516,6 @@ class TestPlaybackApplicationServicePauseResumeErrors:
 
 class TestPlaybackApplicationServiceStopErrors:
     """Unit tests for PlaybackApplicationService error handling in stop."""
-
-    @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
 
     @pytest.fixture
     def mock_voice_adapter(self):
@@ -1696,11 +1619,6 @@ class TestQueueApplicationServiceMoveEdgeCases:
     """Edge case tests for QueueApplicationService.move method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_queue_domain_service(self):
         """Mock queue domain service."""
         return MagicMock()
@@ -1745,11 +1663,6 @@ class TestQueueApplicationServiceRemoveEdgeCases:
     """Edge case tests for QueueApplicationService.remove method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_queue_domain_service(self):
         """Mock queue domain service."""
         return MagicMock()
@@ -1790,11 +1703,6 @@ class TestQueueApplicationServiceRemoveEdgeCases:
 
 class TestQueueApplicationServiceShuffleNoSession:
     """Edge case tests for QueueApplicationService.shuffle with no session."""
-
-    @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
 
     @pytest.fixture
     def mock_queue_domain_service(self):
@@ -2178,24 +2086,6 @@ class TestPersistPlaybackState:
         assert repo.save_calls == []
 
     @pytest.mark.asyncio
-    async def test_remove_from_queue_when_track_absent_logs_warning(self, caplog):
-        from discord_music_player.domain.music.entities import GuildPlaybackSession
-
-        session = GuildPlaybackSession(guild_id=1)
-        repo = StubSessionRepo()
-        repo.seed(session)
-        svc = _make_service(session_repo=repo)
-
-        target = _make_track("not-in-queue")
-        with caplog.at_level("WARNING"):
-            await svc._persist_playback_state(
-                guild_id=1, current_track=target, remove_from_queue=True
-            )
-
-        assert "Expected track not found" in caplog.text
-        assert repo.save_calls  # still saves
-
-    @pytest.mark.asyncio
     async def test_invalid_state_transition_logs_warning_and_skips(self, caplog):
         from discord_music_player.domain.music.entities import GuildPlaybackSession
 
@@ -2214,53 +2104,6 @@ class TestPersistPlaybackState:
         assert "Skipping invalid transition" in caplog.text
         # State remained IDLE
         assert repo._sessions[1].state == PlaybackState.IDLE
-
-
-class TestTrackMatching:
-    def test_tracks_match_uses_id_and_requested_at_when_present(self):
-        from datetime import UTC, datetime
-
-        svc = _make_service()
-        ts = datetime(2026, 1, 1, tzinfo=UTC)
-        a = Track(
-            id=TrackId(value="x"),
-            title="x",
-            webpage_url="https://yt/x",
-            requested_by_id=1,
-            requested_at=ts,
-        )
-        b = a.model_copy()
-        c = a.model_copy(update={"requested_at": datetime(2026, 1, 2, tzinfo=UTC)})
-
-        assert svc._tracks_match(a, b) is True
-        assert svc._tracks_match(a, c) is False
-
-    def test_tracks_match_falls_back_to_url_and_requester(self):
-        svc = _make_service()
-        a = Track(
-            id=TrackId(value="x"),
-            title="x",
-            webpage_url="https://yt/x",
-            requested_by_id=1,
-        )
-        b = a.model_copy()
-        d = a.model_copy(update={"requested_by_id": 2})
-
-        assert svc._tracks_match(a, b) is True
-        assert svc._tracks_match(a, d) is False
-
-    def test_remove_first_matching_returns_false_on_empty_queue(self):
-        svc = _make_service()
-        target = _make_track("x")
-        assert svc._remove_first_matching_track([], target) is False
-
-    def test_remove_first_matching_pops_match(self):
-        svc = _make_service()
-        a = _make_track("a")
-        b = _make_track("b")
-        queue = [a, b]
-        assert svc._remove_first_matching_track(queue, b) is True
-        assert queue == [a]
 
 
 # =============================================================================
@@ -2358,8 +2201,8 @@ class TestEnqueueBatch:
             for i in range(5)
         ]
         result = await svc.enqueue_batch(guild_id=1, tracks=tracks, user_id=1, user_name="U")
-        # Only one slot was free; remaining four hit the BusinessRuleViolationError
         assert result.enqueued == 1
+        assert [track.id for track in result.accepted_tracks] == [tracks[0].id]
 
     @pytest.mark.asyncio
     async def test_should_start_false_when_count_zero(self):

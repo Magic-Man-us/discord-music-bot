@@ -69,7 +69,7 @@ class PlaybackApplicationService:
             if self._voice_adapter.is_playing(guild_id) or self._voice_adapter.is_paused(guild_id):
                 return
             track = session.current_track
-            next_track = await self._advance_finished_session(session)
+            next_track = await self._advance_finished_session(guild_id)
         await self._announce_finished(guild_id, track, next_track)
 
     def _control_lock(self, guild_id: DiscordSnowflake) -> asyncio.Lock:
@@ -94,37 +94,34 @@ class PlaybackApplicationService:
 
         async with self._control_lock(guild_id):
             for attempt in range(self._MAX_RESOLVE_RETRIES):
-                session = await self._session_repo.get(guild_id)
-                if session is None:
-                    logger.warning("No session found for guild %s", guild_id)
-                    return False
+                async with self._session_repo.write() as sessions:
+                    session = await sessions.get(guild_id)
+                    if session is None:
+                        logger.warning("No session found for guild %s", guild_id)
+                        return False
 
-                logger.info(
-                    "Session state=%s is_playing=%s has_current=%s queue_length=%s",
-                    session.state,
-                    session.is_playing,
-                    session.current_track is not None,
-                    session.queue_length,
-                )
+                    logger.info(
+                        "Session state=%s is_playing=%s has_current=%s queue_length=%s",
+                        session.state,
+                        session.is_playing,
+                        session.current_track is not None,
+                        session.queue_length,
+                    )
 
-                if session.is_playing:
-                    logger.info("Already playing in guild %s, returning True", guild_id)
-                    return True
+                    if session.is_playing:
+                        logger.info("Already playing in guild %s, returning True", guild_id)
+                        return True
 
-                had_current = session.current_track is not None
-                track = await self._get_next_track(session)
-                if track is None:
-                    logger.warning("No tracks in queue for guild %s", guild_id)
-                    return False
+                    track = self._get_next_track(session)
+                    if track is None:
+                        logger.warning("No tracks in queue for guild %s", guild_id)
+                        return False
 
-                logger.info("Got track to play: %s", track.title)
+                    logger.info("Got track to play: %s", track.title)
 
-                await self._persist_playback_state(
-                    guild_id,
-                    current_track=track,
-                    state=PlaybackState.IDLE,
-                    remove_from_queue=not had_current,
-                )
+                    if not session.is_idle:
+                        session.transition_to(PlaybackState.IDLE)
+                    await sessions.save(session)
 
                 track_title = track.title
                 track = await self._ensure_stream_url(session, track, guild_id)
@@ -167,7 +164,7 @@ class PlaybackApplicationService:
             )
         )
 
-    async def _get_next_track(self, session: GuildPlaybackSession) -> Track | None:
+    def _get_next_track(self, session: GuildPlaybackSession) -> Track | None:
         if session.current_track is not None:
             return session.current_track
 
@@ -463,7 +460,7 @@ class PlaybackApplicationService:
                 await self._voice_adapter.stop(guild_id)
             except Exception:
                 logger.exception("Error stopping voice during skip")
-            next_track = await self._advance_finished_session(session)
+            next_track = await self._advance_finished_session(guild_id)
 
         await self._history_repo.mark_finished(
             guild_id=guild_id,
@@ -489,19 +486,24 @@ class PlaybackApplicationService:
     async def handle_track_finished(self, guild_id: DiscordSnowflake, track: Track) -> None:
         logger.debug("Track finished: %s in guild %s", track.title, guild_id)
 
-        session = await self._session_repo.get(guild_id)
-        if session is None:
-            return
+        async with self._control_lock(guild_id):
+            session = await self._session_repo.get(guild_id)
+            if session is None:
+                return
 
-        next_track = await self._advance_finished_session(session)
+            next_track = await self._advance_finished_session(guild_id)
         await self._announce_finished(guild_id, track, next_track)
 
-    async def _advance_finished_session(self, session: GuildPlaybackSession) -> Track | None:
-        if not session.is_idle:
-            session.transition_to(PlaybackState.IDLE)
-        next_track = session.advance_to_next_track()
-        await self._session_repo.save(session)
-        return next_track
+    async def _advance_finished_session(self, guild_id: DiscordSnowflake) -> Track | None:
+        async with self._session_repo.write() as sessions:
+            latest = await sessions.get(guild_id)
+            if latest is None:
+                return None
+            if not latest.is_idle:
+                latest.transition_to(PlaybackState.IDLE)
+            next_track = latest.advance_to_next_track()
+            await sessions.save(latest)
+            return next_track
 
     async def _announce_finished(
         self, guild_id: DiscordSnowflake, track: Track, next_track: Track | None
@@ -542,73 +544,54 @@ class PlaybackApplicationService:
                 )
             )
 
-    def _tracks_match(self, left: Track, right: Track) -> bool:
-        """Check whether two tracks refer to the same queued entry."""
-        if left.requested_at and right.requested_at:
-            return left.id == right.id and left.requested_at == right.requested_at
-        return (
-            left.id == right.id
-            and left.webpage_url == right.webpage_url
-            and left.requested_by_id == right.requested_by_id
-        )
-
-    def _remove_first_matching_track(self, queue: list[Track], target: Track) -> bool:
-        for index, track in enumerate(queue):
-            if self._tracks_match(track, target):
-                queue.pop(index)
-                return True
-        return False
-
     async def _persist_playback_state(
         self,
         guild_id: DiscordSnowflake,
         *,
         current_track: Track | None,
         state: PlaybackState | None = None,
-        remove_from_queue: bool = False,
         position: StartSeconds | None = None,
     ) -> None:
         """Persist playback state without discarding concurrent queue updates."""
-        session = await self._session_repo.get(guild_id)
-        if session is None:
-            return
+        async with self._session_repo.write() as sessions:
+            session = await sessions.get(guild_id)
+            if session is None:
+                return
 
-        if remove_from_queue and current_track is not None:
-            removed = self._remove_first_matching_track(session.queue, current_track)
-            if not removed:
-                logger.warning(
-                    "Expected track not found in queue for guild %s during playback start",
-                    guild_id,
-                )
+            session.set_current_track(current_track)
+            if state is not None and state != session.state:
+                if session.state.can_transition_to(state):
+                    session.transition_to(state)
+                else:
+                    logger.warning(
+                        "Skipping invalid transition %s -> %s for guild %s",
+                        session.state,
+                        state,
+                        guild_id,
+                    )
 
-        session.set_current_track(current_track)
-        if state is not None and state != session.state:
-            if session.state.can_transition_to(state):
-                session.transition_to(state)
-            else:
-                logger.warning(
-                    "Skipping invalid transition %s -> %s for guild %s",
-                    session.state,
-                    state,
-                    guild_id,
-                )
+            if state is not None and state.is_active:
+                session.playback_channel_id = self._voice_adapter.get_current_channel_id(guild_id)
+            if position is not None:
+                session.set_playback_position(position.value)
 
-        if state is not None and state.is_active:
-            session.playback_channel_id = self._voice_adapter.get_current_channel_id(guild_id)
-        if position is not None:
-            session.set_playback_position(position.value)
+            session.touch()
+            await sessions.save(session)
 
-        session.touch()
-        await self._session_repo.save(session)
-
-    async def cleanup_guild(self, guild_id: DiscordSnowflake) -> None:
+    async def cleanup_guild(
+        self, guild_id: DiscordSnowflake, *, only_if_idle: bool = False
+    ) -> bool:
         """Release voice and session resources for a guild."""
         async with self._control_lock(guild_id):
+            if only_if_idle and not await self._session_repo.delete_if_empty(guild_id):
+                return False
             try:
                 await self._voice_adapter.stop(guild_id)
                 await self._voice_adapter.disconnect(guild_id)
             except Exception:
                 logger.debug("Error during voice cleanup")
 
-            await self._session_repo.delete(guild_id)
+            if not only_if_idle:
+                await self._session_repo.delete(guild_id)
             logger.info("Cleaned up guild %s", guild_id)
+            return True

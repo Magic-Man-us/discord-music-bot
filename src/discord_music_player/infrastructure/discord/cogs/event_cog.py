@@ -200,17 +200,11 @@ class EventCog(BaseCog):
         except asyncio.CancelledError:
             return
 
-        # Verify still idle — no current track playing
-        session = await self.container.session_repository.get(guild_id)
-        if session is not None and session.is_playing:
-            return
-
         guild = self.bot.get_guild(guild_id)
         if guild is None:
             return
 
-        self.logger.info("Idle timeout reached, disconnecting from guild %s", guild_id)
-        await self._disconnect_and_cleanup(guild)
+        await self._disconnect_and_cleanup(guild, only_if_idle=True)
 
     # ─────────────────────────────────────────────────────────────────
     # Voice Events
@@ -337,10 +331,15 @@ class EventCog(BaseCog):
         self.logger.info("Empty-channel timeout reached, disconnecting guild %s", guild.id)
         await self._disconnect_and_cleanup(guild)
 
-    async def _disconnect_and_cleanup(self, guild: discord.Guild) -> None:
+    async def _disconnect_and_cleanup(
+        self, guild: discord.Guild, *, only_if_idle: bool = False
+    ) -> None:
         try:
-            await self.container.playback_service.cleanup_guild(guild.id)
-            await self.container.message_state_manager.reset(guild.id)
+            cleaned = await self.container.playback_service.cleanup_guild(
+                guild.id, only_if_idle=only_if_idle
+            )
+            if cleaned:
+                await self.container.message_state_manager.reset(guild.id)
         except Exception:
             self.logger.exception("Failed to disconnect and cleanup guild %s", guild.id)
 

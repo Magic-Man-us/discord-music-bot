@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator, Iterable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
+from weakref import WeakValueDictionary
 
 import aiosqlite
 from pydantic import BaseModel, Field
@@ -41,6 +43,8 @@ SqlRow = dict[str, SqliteValue]
 # ── Constants ──────────────────────────────────────────────────────────
 
 _MEMORY_PATH: Final[str] = ":memory:"
+# Shared-cache SQLite reports SQLITE_LOCKED immediately instead of using busy_timeout.
+_memory_locks: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakValueDictionary()
 
 _TABLE_QUEUE_TRACKS: Final[str] = "queue_tracks"
 _TABLE_TRACK_HISTORY: Final[str] = "track_history"
@@ -512,17 +516,18 @@ class Database:
 
     @asynccontextmanager
     async def connection(self) -> AsyncGenerator[aiosqlite.Connection, None]:
-        conn = await self._connect()
-        try:
-            yield conn
-        except Exception:
+        guard = (
+            _memory_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+            if self._is_memory
+            else nullcontext()
+        )
+        async with guard:
+            conn = await self._connect()
             try:
-                await conn.rollback()
-            except Exception:
-                pass
-            raise
-        finally:
-            await conn.close()
+                yield conn
+            finally:
+                # Closing an uncommitted connection rolls back, including on cancellation.
+                await conn.close()
 
     @asynccontextmanager
     async def transaction(self) -> AsyncGenerator[aiosqlite.Connection, None]:

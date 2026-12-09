@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -21,6 +23,8 @@ from ..models import (
 )
 
 if TYPE_CHECKING:
+    from aiosqlite import Connection
+
     from ..database import Database, SqlRow
 
 logger = get_logger(__name__)
@@ -57,20 +61,21 @@ class _SessionMetadata(BaseModel):
         )
 
 
-class SQLiteSessionRepository(SessionRepository):
-    def __init__(self, database: Database) -> None:
-        self._db = database
+class _SessionAccess:
+    def __init__(self, connection: Connection) -> None:
+        self._conn = connection
 
     async def get(self, guild_id: int) -> GuildPlaybackSession | None:
-        session_row = await self._db.fetch_one(
+        cursor = await self._conn.execute(
             "SELECT * FROM guild_sessions WHERE guild_id = ?",
             (guild_id,),
         )
 
+        session_row = await cursor.fetchone()
         if session_row is None:
             return None
 
-        queue_rows = await self._db.fetch_all(
+        cursor = await self._conn.execute(
             """
             SELECT * FROM queue_tracks
             WHERE guild_id = ?
@@ -79,18 +84,19 @@ class SQLiteSessionRepository(SessionRepository):
             (guild_id,),
         )
 
+        queue_rows = await cursor.fetchall()
         queue: list[Track] = []
         current_track: Track | None = None
 
         for raw_row in queue_rows:
-            row = TrackRow.model_validate(raw_row)
-            track = row.to_track(id_from_url=True)
+            row = TrackRow.model_validate(dict(raw_row))
+            track = row.to_track()
             if raw_row["is_current"]:
                 current_track = track
             else:
                 queue.append(track)
 
-        meta = _SessionMetadata.from_row(session_row)
+        meta = _SessionMetadata.from_row(dict(session_row))
         return GuildPlaybackSession(
             guild_id=guild_id,
             queue=queue,
@@ -99,66 +105,108 @@ class SQLiteSessionRepository(SessionRepository):
         )
 
     async def save(self, session: GuildPlaybackSession) -> None:
-        async with self._db.transaction() as conn:
-            started_at_iso = (
-                UtcDateTime(session.playback_started_at).iso
-                if session.playback_started_at is not None
-                else None
-            )
-            await conn.execute(
-                """
-                INSERT INTO guild_sessions (guild_id, state, loop_mode, created_at, last_activity, playback_started_at, playback_paused_at, playback_checkpoint_at, playback_channel_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(guild_id) DO UPDATE SET
-                    state = excluded.state,
-                    loop_mode = excluded.loop_mode,
-                    last_activity = excluded.last_activity,
-                    playback_started_at = excluded.playback_started_at,
-                    playback_paused_at = excluded.playback_paused_at,
-                    playback_checkpoint_at = excluded.playback_checkpoint_at,
-                    playback_channel_id = excluded.playback_channel_id
-                """,
-                (
-                    session.guild_id,
-                    session.state.value,
-                    session.loop_mode.value,
-                    UtcDateTime(session.created_at).iso,
-                    UtcDateTime(session.last_activity).iso,
-                    started_at_iso,
-                    UtcDateTime(session.playback_paused_at).iso
-                    if session.playback_paused_at
-                    else None,
-                    UtcDateTime(session.playback_checkpoint_at).iso
-                    if session.playback_checkpoint_at
-                    else None,
-                    session.playback_channel_id,
-                ),
-            )
+        conn = self._conn
+        started_at_iso = (
+            UtcDateTime(session.playback_started_at).iso
+            if session.playback_started_at is not None
+            else None
+        )
+        await conn.execute(
+            """
+            INSERT INTO guild_sessions (guild_id, state, loop_mode, created_at, last_activity, playback_started_at, playback_paused_at, playback_checkpoint_at, playback_channel_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(guild_id) DO UPDATE SET
+                state = excluded.state,
+                loop_mode = excluded.loop_mode,
+                last_activity = excluded.last_activity,
+                playback_started_at = excluded.playback_started_at,
+                playback_paused_at = excluded.playback_paused_at,
+                playback_checkpoint_at = excluded.playback_checkpoint_at,
+                playback_channel_id = excluded.playback_channel_id
+            """,
+            (
+                session.guild_id,
+                session.state.value,
+                session.loop_mode.value,
+                UtcDateTime(session.created_at).iso,
+                UtcDateTime(session.last_activity).iso,
+                started_at_iso,
+                UtcDateTime(session.playback_paused_at).iso if session.playback_paused_at else None,
+                UtcDateTime(session.playback_checkpoint_at).iso
+                if session.playback_checkpoint_at
+                else None,
+                session.playback_channel_id,
+            ),
+        )
 
-            await conn.execute(
-                "DELETE FROM queue_tracks WHERE guild_id = ?",
-                (session.guild_id,),
+        await conn.execute(
+            "DELETE FROM queue_tracks WHERE guild_id = ?",
+            (session.guild_id,),
+        )
+
+        if session.current_track:
+            row = QueueTrackRow.from_track(
+                session.current_track,
+                guild_id=session.guild_id,
+                position=-1,
+                is_current=True,
             )
+            await conn.execute(QUEUE_TRACKS_INSERT_SQL, row.model_dump())
 
-            if session.current_track:
-                row = QueueTrackRow.from_track(
-                    session.current_track,
-                    guild_id=session.guild_id,
-                    position=-1,
-                    is_current=True,
-                )
-                await conn.execute(QUEUE_TRACKS_INSERT_SQL, row.model_dump())
-
-            for position, track in enumerate(session.queue):
-                row = QueueTrackRow.from_track(
-                    track,
-                    guild_id=session.guild_id,
-                    position=position,
-                    is_current=False,
-                )
-                await conn.execute(QUEUE_TRACKS_INSERT_SQL, row.model_dump())
+        for position, track in enumerate(session.queue):
+            row = QueueTrackRow.from_track(
+                track,
+                guild_id=session.guild_id,
+                position=position,
+                is_current=False,
+            )
+            await conn.execute(QUEUE_TRACKS_INSERT_SQL, row.model_dump())
 
         logger.debug("Saved session for guild %s", session.guild_id)
+
+    async def get_or_create(self, guild_id: int) -> GuildPlaybackSession:
+        session = await self.get(guild_id)
+        if session is not None:
+            return session
+
+        session = GuildPlaybackSession(guild_id=guild_id)
+        await self.save(session)
+        return session
+
+
+class SQLiteSessionRepository(SessionRepository):
+    def __init__(self, database: Database) -> None:
+        self._db = database
+
+    @asynccontextmanager
+    async def write(self) -> AsyncIterator[_SessionAccess]:
+        async with self._db.transaction() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            yield _SessionAccess(conn)
+
+    async def get(self, guild_id: int) -> GuildPlaybackSession | None:
+        async with self._db.connection() as conn:
+            await conn.execute("BEGIN")
+            return await _SessionAccess(conn).get(guild_id)
+
+    async def get_or_create(self, guild_id: int) -> GuildPlaybackSession:
+        async with self.write() as sessions:
+            return await sessions.get_or_create(guild_id)
+
+    async def save(self, session: GuildPlaybackSession) -> None:
+        async with self.write() as sessions:
+            await sessions.save(session)
+
+    async def delete_if_empty(self, guild_id: int) -> bool:
+        async with self._db.transaction() as conn:
+            await conn.execute("BEGIN IMMEDIATE")
+            cursor = await conn.execute(
+                "SELECT 1 FROM queue_tracks WHERE guild_id = ? LIMIT 1", (guild_id,)
+            )
+            if await cursor.fetchone() is not None:
+                return False
+            await conn.execute("DELETE FROM guild_sessions WHERE guild_id = ?", (guild_id,))
+            return True
 
     async def save_recovery_state(
         self, session: GuildPlaybackSession, *, restored: bool = False
@@ -211,15 +259,6 @@ class SQLiteSessionRepository(SessionRepository):
             (guild_id,),
         )
         return row is not None
-
-    async def get_or_create(self, guild_id: int) -> GuildPlaybackSession:
-        session = await self.get(guild_id)
-        if session is not None:
-            return session
-
-        session = GuildPlaybackSession(guild_id=guild_id)
-        await self.save(session)
-        return session
 
     async def get_all_active(self) -> list[GuildPlaybackSession]:
         guild_ids = await self.get_all_guild_ids()
