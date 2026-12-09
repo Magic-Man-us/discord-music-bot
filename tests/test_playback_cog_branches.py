@@ -745,9 +745,7 @@ class TestPlaynextCommand:
     @pytest.mark.asyncio
     async def test_voice_guard_fail(self):
         cog = _make_cog()
-        await cog.playnext.callback(
-            cog, make_interaction(user=make_member(voice=None)), query="song"
-        )
+        await cog._playnext(make_interaction(user=make_member(voice=None)), query="song")
         cog.container.queue_service.enqueue_next.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -756,7 +754,7 @@ class TestPlaynextCommand:
         container = _container()
         container.audio_resolver.resolve = AsyncMock(return_value=None)
         cog = _make_cog(container)
-        await cog.playnext.callback(cog, interaction, query="missing")
+        await cog._playnext(interaction, query="missing")
         msg = interaction.followup.send.call_args.args[0]
         assert "Couldn't find" in msg
 
@@ -770,7 +768,7 @@ class TestPlaynextCommand:
             return_value=EnqueueFailure(message="queue is full")
         )
         cog = _make_cog(container)
-        await cog.playnext.callback(cog, interaction, query="any")
+        await cog._playnext(interaction, query="any")
         msg = interaction.followup.send.call_args.args[0]
         assert msg == "queue is full"
 
@@ -786,7 +784,7 @@ class TestPlaynextCommand:
         sent.delete = AsyncMock()
         interaction.followup.send = AsyncMock(return_value=sent)
         cog = _make_cog(container)
-        await cog.playnext.callback(cog, interaction, query="any")
+        await cog._playnext(interaction, query="any")
         # First positional is the "Up next:" message
         first_call_args = interaction.followup.send.call_args_list[0].args
         assert "Up next" in first_call_args[0]
@@ -800,7 +798,7 @@ class TestPlaynextCommand:
         container.audio_resolver.resolve = AsyncMock(side_effect=RuntimeError("boom"))
         cog = _make_cog(container)
         cog.logger = MagicMock()
-        await cog.playnext.callback(cog, interaction, query="any")
+        await cog._playnext(interaction, query="any")
         # Generic failure message
         msg = interaction.followup.send.call_args.args[0]
         assert "Command failed" in msg
@@ -936,7 +934,6 @@ class TestPlayCommandTimestamp:
         assert "Join my voice channel" in interaction.followup.send.call_args.args[0]
         cog.container.audio_resolver.resolve.assert_not_awaited()
         assert cog.container.voice_adapter.ensure_connected_calls == []
-
 
     @pytest.mark.asyncio
     async def test_invalid_timestamp_rejects(self):
@@ -1320,7 +1317,8 @@ class TestHandlePlaylist:
             assert len(rows) == size
             assert all(entry.title in row for entry, row in zip(entries[:size], rows, strict=True))
             control = next(
-                item for item in preview["view"].children
+                item
+                for item in preview["view"].children
                 if isinstance(item, discord.ui.Button) and item.label == button
             )
             await control.callback(interaction)
@@ -1341,9 +1339,13 @@ class TestAutoEnqueueYouTubePlaylist:
         member, interaction = _interaction_in_voice()
         container = _container()
         cog = _make_cog(container)
-        container.audio_resolver.preview_playlist = AsyncMock(return_value=PlaylistPreview(entries=[]))
+        container.audio_resolver.preview_playlist = AsyncMock(
+            return_value=PlaylistPreview(entries=[])
+        )
         await cog._handle_playlist(interaction, "https://yt/pl", start=999)
-        container.audio_resolver.preview_playlist.assert_awaited_once_with("https://yt/pl", start=999, count=10)
+        container.audio_resolver.preview_playlist.assert_awaited_once_with(
+            "https://yt/pl", start=999, count=10
+        )
         assert "position 999" in interaction.followup.send.call_args.args[0]
 
     @pytest.mark.asyncio

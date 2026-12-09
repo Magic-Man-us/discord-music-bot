@@ -186,7 +186,7 @@ class NowPlayingView(BaseInteractiveView):
 
         if radio_service.is_enabled(self.guild_id):
             await interaction.response.send_message(
-                "Radio is already active. Use `/radio off` to disable it.",
+                "Radio is already active. Use `/radio stop` to disable it.",
                 ephemeral=True,
             )
             return

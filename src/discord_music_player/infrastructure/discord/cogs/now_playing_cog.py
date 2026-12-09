@@ -17,7 +17,13 @@ from .base_cog import BaseCog
 
 
 class NowPlayingCog(BaseCog):
-    @app_commands.command(name="current", description="Show what's currently playing.")
+    history_group = app_commands.Group(
+        name="history",
+        description="See what has been played in this server.",
+        guild_only=True,
+    )
+
+    @app_commands.command(name="nowplaying", description="Show what's currently playing.")
     @app_commands.guild_only()
     async def current(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
@@ -47,8 +53,8 @@ class NowPlayingCog(BaseCog):
         except discord.HTTPException:
             pass
 
-    @app_commands.command(
-        name="played",
+    @history_group.command(
+        name="recent",
         description="See the last 10 tracks that were played in this server.",
     )
     @app_commands.guild_only()
@@ -72,8 +78,8 @@ class NowPlayingCog(BaseCog):
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @app_commands.command(
-        name="user_history",
+    @history_group.command(
+        name="user",
         description="See tracks played by a specific user in this server.",
     )
     @app_commands.guild_only()

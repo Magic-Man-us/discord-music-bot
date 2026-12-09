@@ -127,6 +127,13 @@ class PlaybackCog(BaseCog):
         ),
         start="1-based position in the playlist to start importing from",
         shuffle="Randomise the selected tracks before queuing",
+        when="Where to put it: end of the queue (default) or right after the current track",
+    )
+    @app_commands.choices(
+        when=[
+            app_commands.Choice(name="end of queue", value="end"),
+            app_commands.Choice(name="next", value="next"),
+        ]
     )
     async def play(
         self,
@@ -136,8 +143,13 @@ class PlaybackCog(BaseCog):
         count: (app_commands.Range[int, 1, PlaylistConstants.MAX_PLAYLIST_TRACKS] | None) = None,
         start: app_commands.Range[int, 1, 1000] | None = None,
         shuffle: bool = False,
+        when: app_commands.Choice[str] | None = None,
     ) -> None:
         from ....domain.music.wrappers import StartSeconds
+
+        if when is not None and when.value == "next":
+            await self._playnext(interaction, query)
+            return
 
         raw_seconds: int | None = None
         if timestamp is not None:
@@ -723,13 +735,7 @@ class PlaybackCog(BaseCog):
     # Play Next
     # ─────────────────────────────────────────────────────────────────
 
-    @app_commands.command(
-        name="playnext",
-        description="Add a song that plays right after the current one.",
-    )
-    @app_commands.guild_only()
-    @app_commands.describe(query="YouTube URL or search query")
-    async def playnext(self, interaction: discord.Interaction, query: str) -> None:
+    async def _playnext(self, interaction: discord.Interaction, query: str) -> None:
         await interaction.response.defer()
         await self._execute_playnext(interaction, query)
 
@@ -1006,7 +1012,7 @@ class PlaybackCog(BaseCog):
     async def _on_follow_mode_next_track_queued(
         self, guild_id: DiscordSnowflake, track: Track
     ) -> None:
-        """Refresh the visible Next Up field after /playmine queues behind current."""
+        """Refresh the visible Next Up field after /follow queues behind current."""
         await self._refresh_next_up(guild_id)
 
     async def _on_track_finished(self, guild_id: DiscordSnowflake, track: Track) -> None:

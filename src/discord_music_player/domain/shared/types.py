@@ -228,7 +228,7 @@ FollowTrackCount = Annotated[
     Field(
         ge=1,
         le=25,
-        description="Tracks to mirror before /playmine auto-stops (1 .. 25).",
+        description="Tracks to mirror before /follow auto-stops (1 .. 25).",
         examples=[5],
     ),
 ]
