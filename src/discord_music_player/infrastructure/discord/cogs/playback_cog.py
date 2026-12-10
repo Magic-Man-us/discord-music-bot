@@ -26,6 +26,7 @@ from ....utils.reply import (
     truncate,
 )
 from ..guards.voice_guards import (
+    can_force_skip,
     ensure_dj_role,
     ensure_user_in_voice_and_warm,
     ensure_voice,
@@ -35,6 +36,7 @@ from ..guards.voice_guards import (
 )
 from ..services.embed_builder import (
     build_now_playing_embed,
+    format_now_playing_line,
     format_queued_line,
 )
 from .base_cog import BaseCog
@@ -128,6 +130,7 @@ class PlaybackCog(BaseCog):
         ),
         start="1-based position in the playlist to start importing from",
         shuffle="Randomise the selected tracks before queuing",
+        force="Admins only — skip the warmup wait and the long-track vote",
         when="Where to put it: end of the queue (default) or right after the current track",
     )
     @app_commands.choices(
@@ -141,12 +144,17 @@ class PlaybackCog(BaseCog):
         interaction: discord.Interaction,
         query: str,
         timestamp: str | None = None,
-        count: (app_commands.Range[int, 1, PlaylistConstants.MAX_PLAYLIST_TRACKS] | None) = None,
+        count: app_commands.Range[int, 1, PlaylistConstants.MAX_PLAYLIST_TRACKS] | None = None,
         start: app_commands.Range[int, 1, 1000] | None = None,
         shuffle: bool = False,
         when: app_commands.Choice[str] | None = None,
+        force: bool = False,
     ) -> None:
         from ....domain.music.wrappers import StartSeconds
+
+        if force and not self._can_force(interaction):
+            await interaction.response.send_message("Only admins can use `force`.", ephemeral=True)
+            return
 
         if when is not None and when.value == "next":
             await self._playnext(interaction, query)
@@ -175,6 +183,13 @@ class PlaybackCog(BaseCog):
             count=count,
             start=start,
             shuffle=shuffle,
+            force=force,
+        )
+
+    def _can_force(self, interaction: discord.Interaction) -> bool:
+        user = interaction.user
+        return isinstance(user, discord.Member) and can_force_skip(
+            user, self.container.settings.discord.owner_ids
         )
 
     async def _ensure_voice_ready(
@@ -198,6 +213,7 @@ class PlaybackCog(BaseCog):
         count: PlaylistImportCount | None = None,
         start: PlaylistStartIndex | None = None,
         shuffle: bool = False,
+        force: bool = False,
     ) -> bool:
         """Full play flow: voice checks, warmup with retry view, connect, play.
 
@@ -206,6 +222,9 @@ class PlaybackCog(BaseCog):
         ``count``, ``start``, and ``shuffle`` only apply when ``query`` is a
         playlist URL (Apple Music or YouTube). They are ignored for single
         tracks and search queries.
+
+        ``force`` is admin-gated by the caller and bypasses the warmup wait and
+        the long-track vote.
         """
         member = await get_playback_member(interaction, allow_disconnected=True)
         if member is None:
@@ -216,7 +235,7 @@ class PlaybackCog(BaseCog):
             and member.voice.channel is not None
         )
 
-        if not is_solo_in_channel(member):
+        if not force and not is_solo_in_channel(member):
             remaining = self.container.voice_warmup_tracker.remaining_seconds(
                 guild_id=interaction.guild.id,
                 user_id=member.id,
@@ -313,7 +332,7 @@ class PlaybackCog(BaseCog):
             return True
 
         return await self._play_track(
-            interaction, query, channel_id=channel_id, start_seconds=start_seconds
+            interaction, query, channel_id=channel_id, start_seconds=start_seconds, force=force
         )
 
     async def _handle_apple_music_url(
@@ -483,6 +502,7 @@ class PlaybackCog(BaseCog):
         *,
         channel_id: ChannelIdField,
         start_seconds: StartSeconds | None = None,
+        force: bool = False,
     ) -> bool:
         """Resolve track, enqueue, start playback, and send response."""
         if not interaction.guild:
@@ -508,7 +528,7 @@ class PlaybackCog(BaseCog):
                 return False
 
             # Long track → community vote instead of direct enqueue
-            if await self._start_long_track_vote(interaction, track):
+            if not force and await self._start_long_track_vote(interaction, track):
                 return False
 
             result = await self.container.queue_service.enqueue(
@@ -527,9 +547,16 @@ class PlaybackCog(BaseCog):
                 result.position,
                 result.should_start,
             )
+            reuse_now_playing = False
             if result.should_start:
                 self.logger.info("Calling start_playback for guild %s", interaction.guild.id)
-                self.container.message_state_manager.reserve_now_playing(interaction.guild.id)
+                msm = self.container.message_state_manager
+                # An existing now-playing message gets edited in place by the
+                # TrackStartedPlaying auto-poster; posting our own embed here
+                # would duplicate it.
+                reuse_now_playing = msm.get_state(interaction.guild.id).now_playing is not None
+                if not reuse_now_playing:
+                    msm.reserve_now_playing(interaction.guild.id)
                 started = await self.container.playback_service.start_playback(
                     interaction.guild.id, channel_id=channel_id, start_seconds=start_seconds
                 )
@@ -545,7 +572,10 @@ class PlaybackCog(BaseCog):
             resolved_track = result.track or track
 
             if result.should_start:
-                await self._send_now_playing(interaction, resolved_track)
+                if reuse_now_playing:
+                    await self._confirm_now_playing(interaction, resolved_track)
+                else:
+                    await self._send_now_playing(interaction, resolved_track)
             else:
                 await self._send_queued(interaction, resolved_track)
             return True
@@ -624,6 +654,17 @@ class PlaybackCog(BaseCog):
                 ephemeral=True,
             )
         return True
+
+    async def _confirm_now_playing(
+        self,
+        interaction: discord.Interaction,
+        track: Track,
+    ) -> None:
+        """Acknowledge /play with an auto-deleting one-liner when the existing
+        now-playing embed is being updated in place."""
+        sent = await interaction.followup.send(format_now_playing_line(track), wait=True)
+        if sent is not None:
+            await sent.delete(delay=UIConstants.QUEUED_DELETE_AFTER)
 
     async def _send_now_playing(
         self,

@@ -650,6 +650,59 @@ class TestPlayCommand:
         )
 
     @pytest.mark.asyncio
+    async def test_play_fresh_start_reserves_and_posts_embed(
+        self, playback_cog, mock_interaction, mock_container, sample_track
+    ):
+        """With no tracked now-playing message, /play reserves and posts the embed."""
+        mock_container.voice_adapter.is_connected = MagicMock(return_value=True)
+        mock_container.audio_resolver.resolve = AsyncMock(return_value=sample_track)
+        mock_container.session_repository.get = AsyncMock(return_value=None)
+
+        enqueue_result = MagicMock()
+        enqueue_result.should_start = True
+        enqueue_result.track = sample_track
+        mock_container.queue_service.enqueue = AsyncMock(return_value=enqueue_result)
+
+        await playback_cog.play.callback(playback_cog, mock_interaction, "test query")
+
+        mock_container.message_state_manager.reserve_now_playing.assert_called_once_with(111111111)
+        mock_container.message_state_manager.track_now_playing.assert_called_once()
+        kwargs = mock_interaction.followup.send.call_args.kwargs
+        assert "embed" in kwargs
+
+    @pytest.mark.asyncio
+    async def test_play_reuses_existing_now_playing_message(
+        self, playback_cog, mock_interaction, mock_container, sample_track
+    ):
+        """With a tracked now-playing message, /play must not post a second embed."""
+        mock_container.voice_adapter.is_connected = MagicMock(return_value=True)
+        mock_container.audio_resolver.resolve = AsyncMock(return_value=sample_track)
+
+        state = GuildMessageState()
+        state.now_playing = TrackedMessage.for_track(
+            sample_track, channel_id=222222222, message_id=987654
+        )
+        mock_container.message_state_manager.get_state = MagicMock(return_value=state)
+
+        enqueue_result = MagicMock()
+        enqueue_result.should_start = True
+        enqueue_result.track = sample_track
+        mock_container.queue_service.enqueue = AsyncMock(return_value=enqueue_result)
+
+        sent_msg = AsyncMock()
+        mock_interaction.followup.send = AsyncMock(return_value=sent_msg)
+
+        await playback_cog.play.callback(playback_cog, mock_interaction, "test query")
+
+        mock_container.message_state_manager.reserve_now_playing.assert_not_called()
+        mock_container.message_state_manager.track_now_playing.assert_not_called()
+        mock_interaction.followup.send.assert_called_once()
+        args, kwargs = mock_interaction.followup.send.call_args
+        assert "Now playing" in args[0]
+        assert "embed" not in kwargs
+        sent_msg.delete.assert_called_once()
+
+    @pytest.mark.asyncio
     async def test_play_track_not_found(self, playback_cog, mock_interaction, mock_container):
         """Should handle track not found."""
         mock_container.voice_adapter.is_connected = MagicMock(return_value=True)

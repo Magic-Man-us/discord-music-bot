@@ -34,12 +34,15 @@ def _make_resume_view(playback_service: AsyncMock | None = None):
     )
 
     ps = playback_service or AsyncMock()
-    return ResumePlaybackView(
-        guild_id=1,
-        channel_id=10,
-        playback_service=ps,
-        track_title="Test Song",
-    ), ps
+    return (
+        ResumePlaybackView(
+            guild_id=1,
+            channel_id=10,
+            playback_service=ps,
+            track_title="Test Song",
+        ),
+        ps,
+    )
 
 
 class TestResumePlaybackView:
@@ -302,7 +305,26 @@ class TestLongTrackVoteView:
 
         container.queue_service.enqueue.assert_awaited_once()
         container.playback_service.start_playback.assert_awaited_once_with(1)
-        message.delete.assert_awaited_once()
+        message.delete.assert_not_called()
+        embed = message.edit.call_args[1]["embed"]
+        assert "passed" in embed.title.lower()
+
+    @pytest.mark.asyncio
+    async def test_passed_vote_shows_queue_failure(self) -> None:
+        """Surface the queue rejection on the public vote message."""
+        from discord_music_player.application.services.queue_models import EnqueueFailure
+
+        view, container, _ = _make_vote_view()
+        message = AsyncMock()
+        view.set_message(message)
+        container.queue_service.enqueue.return_value = EnqueueFailure(message="Queue full")
+
+        await _vote_panel(view).accept_action.callback(AsyncMock())
+
+        embed = message.edit.call_args.kwargs["embed"]
+        assert "could not queue" in embed.title
+        assert embed.fields[0].value == "Queue full"
+        container.playback_service.start_playback.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_reject_vote_triggers_reject(self):
@@ -336,7 +358,9 @@ class TestLongTrackVoteView:
 
         await view.on_timeout()
 
-        message.delete.assert_awaited_once()
+        message.delete.assert_not_called()
+        embed = message.edit.call_args[1]["embed"]
+        assert "expired" in embed.title.lower()
 
     @pytest.mark.asyncio
     async def test_public_buttons_disabled_after_accept(self):

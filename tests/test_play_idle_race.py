@@ -88,6 +88,7 @@ async def test_first_play_after_idle_disconnect_during_resolution(
         voice_warmup_tracker=FakeVoiceWarmupTracker(),
         message_state_manager=MagicMock(),
     )
+    container.message_state_manager.get_state.return_value.now_playing = None
     cog = PlaybackCog(interaction.client, container)
     cog._send_now_playing = AsyncMock()
 

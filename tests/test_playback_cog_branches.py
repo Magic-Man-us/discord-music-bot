@@ -157,9 +157,7 @@ def _container(**overrides) -> FakeContainer:
     )
     queue_service.enqueue = AsyncMock(return_value=MagicMock(success=True, should_start=False))
     queue_service.enqueue_next = AsyncMock(return_value=MagicMock(success=True))
-    queue_service.enqueue_batch = AsyncMock(
-        return_value=BatchEnqueueResult()
-    )
+    queue_service.enqueue_batch = AsyncMock(return_value=BatchEnqueueResult())
     queue_service.clear = AsyncMock(return_value=0)
 
     session_repository = MagicMock()
@@ -1136,6 +1134,71 @@ class TestPlayTrack:
         await cog._play_track(interaction, "any", channel_id=member.voice.channel.id)
         msg = interaction.followup.send.call_args.args[0]
         assert "Command failed" in msg
+
+
+# =============================================================================
+# force override
+# =============================================================================
+
+
+class TestForceOverride:
+    @pytest.mark.asyncio
+    async def test_force_skips_long_track_vote(self):
+        member, interaction = _interaction_in_voice()
+        container = _container()
+        container.audio_resolver.resolve = AsyncMock(return_value=_track("long"))
+        cog = _make_cog(container)
+        cog._start_long_track_vote = AsyncMock(return_value=True)
+        await cog._play_track(interaction, "any", channel_id=member.voice.channel.id, force=True)
+        cog._start_long_track_vote.assert_not_awaited()
+        container.queue_service.enqueue.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_force_skips_warmup_wait(self):
+        a = make_member(member_id=1)
+        b = make_member(member_id=2)
+        channel = make_voice_channel(channel_id=10, members=[a, b])
+        a.voice = make_voice_state(channel=channel)
+        interaction = make_interaction(user=a)
+
+        container = _container()
+        container.voice_warmup_tracker = FakeVoiceWarmupTracker(remaining=20)
+        container.audio_resolver.is_url = MagicMock(return_value=False)
+        container.audio_resolver.is_playlist = MagicMock(return_value=False)
+        cog = _make_cog(container)
+        cog._play_track = AsyncMock(return_value=True)
+
+        await cog._execute_play(interaction, "song", force=True)
+
+        cog._play_track.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_play_rejects_force_from_non_admin(self):
+        member, interaction = _interaction_in_voice()
+        container = _container()
+        container.settings.discord.owner_ids = ()
+        cog = _make_cog(container)
+        cog._execute_play = AsyncMock()
+
+        await cog.play.callback(cog, interaction, "song", force=True)
+
+        cog._execute_play.assert_not_awaited()
+        msg = interaction.response.send_message.call_args.args[0]
+        assert "Only admins" in msg
+
+    @pytest.mark.asyncio
+    async def test_play_forwards_force_from_admin(self):
+        admin = make_member(member_id=1, administrator=True)
+        admin.voice = make_voice_state(channel=make_voice_channel(channel_id=10, members=[admin]))
+        interaction = make_interaction(user=admin)
+        container = _container()
+        container.settings.discord.owner_ids = ()
+        cog = _make_cog(container)
+        cog._execute_play = AsyncMock()
+
+        await cog.play.callback(cog, interaction, "song", force=True)
+
+        assert cog._execute_play.call_args.kwargs["force"] is True
 
 
 # =============================================================================

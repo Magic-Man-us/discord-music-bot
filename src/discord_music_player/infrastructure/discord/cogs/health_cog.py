@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -243,6 +244,25 @@ class HealthCog(BaseCog):
     @heartbeat_detailed.before_loop
     async def _wait_ready_detailed(self) -> None:
         await self.bot.wait_until_ready()
+
+    @heartbeat_fast.error
+    async def _on_heartbeat_fast_error(self, error: Exception) -> None:
+        await self._restart_after_crash(self.heartbeat_fast, "heartbeat_fast", error)
+
+    @heartbeat_detailed.error
+    async def _on_heartbeat_detailed_error(self, error: Exception) -> None:
+        await self._restart_after_crash(self.heartbeat_detailed, "heartbeat_detailed", error)
+
+    async def _restart_after_crash(self, loop: tasks.Loop, name: str, error: Exception) -> None:
+        """Log a loop that died on an unhandled exception, wait a cooldown, then restart it.
+
+        A cancel during the cooldown (e.g. cog unload) interrupts the sleep and skips the
+        restart, so the loop stays stopped when shutdown is what cancelled it.
+        """
+        cooldown = HealthConstants.LOOP_RESTART_COOLDOWN_SECONDS
+        self.logger.error("%s loop crashed; restarting in %ds", name, cooldown, exc_info=error)
+        await asyncio.sleep(cooldown)
+        loop.restart()
 
     # ─────────────────────────────────────────────────────────────────
     # Commands

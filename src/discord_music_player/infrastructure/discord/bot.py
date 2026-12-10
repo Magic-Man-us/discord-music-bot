@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING
 
 import discord
 from discord.ext import commands
+from pydantic import BaseModel
 
+from ...domain.shared.model_config import FrozenBoundaryArbitraryModelConfig
 from ...utils.logging import get_logger
 from ...utils.reply import format_duration
 
@@ -22,6 +24,21 @@ logger = get_logger(__name__)
 
 _RECOVERY_INITIAL_DELAY = 5
 _RECOVERY_MAX_DELAY = 60
+
+
+class _LoopExceptionContext(BaseModel):
+    """asyncio's loop-exception ``context`` mapping, validated at the handler boundary."""
+
+    model_config = FrozenBoundaryArbitraryModelConfig
+
+    message: str = "Unhandled exception in event loop"
+    exception: BaseException | None = None
+
+
+def _log_loop_exception(_loop: asyncio.AbstractEventLoop, context: dict[str, object]) -> None:
+    """Route otherwise-unretrieved task and callback exceptions through the app logger."""
+    parsed = _LoopExceptionContext.model_validate(context)
+    logger.error("Unhandled exception in event loop: %s", parsed.message, exc_info=parsed.exception)
 
 
 class MusicBot(commands.Bot):
@@ -330,6 +347,7 @@ class MusicBot(commands.Bot):
         async def runner() -> None:
             async with self:
                 loop = asyncio.get_running_loop()
+                loop.set_exception_handler(_log_loop_exception)
                 closing = False
 
                 async def _graceful_close() -> None:

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import discord
 
-from ....application.services.queue_models import EnqueueOk
+from ....application.services.queue_models import EnqueueFailure
 from ....domain.shared.constants import LimitConstants, UIConstants
 from ....domain.shared.types import DiscordSnowflake
 from ....domain.voting.services import VotingDomainService
@@ -52,8 +52,8 @@ class LongTrackVoteView(BaseInteractiveView):
         self._requester_id: DiscordSnowflake = requester_id
         self._requester_name: str = requester_name
         self._container: Container = container
-        self._votes_accept: set[int] = set()
-        self._votes_reject: set[int] = set()
+        self._votes_accept: set[DiscordSnowflake] = set()
+        self._votes_reject: set[DiscordSnowflake] = set()
 
     def _track_line(self) -> str:
         return f"[{truncate(self._track.title, UIConstants.TITLE_TRUNCATION)}]({self._track.webpage_url})"
@@ -80,15 +80,15 @@ class LongTrackVoteView(BaseInteractiveView):
     def _result_embed(self, title: str, color: discord.Color) -> discord.Embed:
         return discord.Embed(title=title, description=self._track_line(), color=color)
 
-    def record_accept(self, user_id: int) -> None:
+    def record_accept(self, user_id: DiscordSnowflake) -> None:
         self._votes_reject.discard(user_id)
         self._votes_accept.add(user_id)
 
-    def record_reject(self, user_id: int) -> None:
+    def record_reject(self, user_id: DiscordSnowflake) -> None:
         self._votes_accept.discard(user_id)
         self._votes_reject.add(user_id)
 
-    def vote_of(self, user_id: int) -> VoteChoice | None:
+    def vote_of(self, user_id: DiscordSnowflake) -> VoteChoice | None:
         if user_id in self._votes_accept:
             return VoteChoice.ACCEPT
         if user_id in self._votes_reject:
@@ -169,12 +169,23 @@ class LongTrackVoteView(BaseInteractiveView):
             user_name=self._requester_name,
         )
 
-        if isinstance(result, EnqueueOk) and result.should_start:
+        if isinstance(result, EnqueueFailure):
+            if self._message:
+                embed = self._result_embed(
+                    "Vote passed — could not queue track", discord.Color.red()
+                )
+                embed.add_field(name="Reason", value=result.message)
+                await self._message.edit(embed=embed, view=self)
+            return
+
+        if result.should_start:
             await playback_service.start_playback(self._guild_id)
 
-        # Now Playing posts itself on start; a queued-behind track has no post,
-        # so just clear the prompt rather than leaving a stale "passed" embed.
-        await self._delete_message()
+        if self._message:
+            await self._message.edit(
+                embed=self._result_embed("Vote passed — queued", discord.Color.green()),
+                view=self,
+            )
 
     async def _reject_track(self) -> None:
         if not self._finish_view():
@@ -196,4 +207,3 @@ class LongTrackVoteView(BaseInteractiveView):
                 ),
                 view=self,
             )
-        await self._delete_message(delay=10.0)

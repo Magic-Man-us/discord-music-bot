@@ -27,6 +27,12 @@ def format_queued_line(track: Track) -> str:
     return f"Queued for play: **{title}** — {requester}"
 
 
+def format_now_playing_line(track: Track) -> str:
+    requester = format_requester(track)
+    title = truncate(track.title, 80)
+    return f"Now playing: **{title}** — {requester}"
+
+
 def format_finished_line(track: Track) -> str:
     title = truncate(track.title, 80)
     return f"Finished playing: **{title}**"

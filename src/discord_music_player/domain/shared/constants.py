@@ -168,7 +168,7 @@ class LimitConstants:
     # Long track voting
     LONG_TRACK_THRESHOLD_SECONDS = 360  # 6 minutes
     LONG_TRACK_VOTE_BYPASS_LISTENERS = 4  # skip vote when <= this many listeners
-    LONG_TRACK_VOTE_TIMEOUT_SECONDS = 60.0
+    LONG_TRACK_VOTE_TIMEOUT_SECONDS = 300.0
 
     # /dj follow — default number of distinct tracks to mirror before auto-stop
     MAX_FOLLOW_TRACKS = 5
@@ -198,6 +198,7 @@ class HealthConstants:
     LATENCY_OK_MS = 200
     LATENCY_WARN_MS = 800
     LATENCY_RESET_FACTOR = 0.6
+    LOOP_RESTART_COOLDOWN_SECONDS = 30
 
 
 class AnalyticsConstants:

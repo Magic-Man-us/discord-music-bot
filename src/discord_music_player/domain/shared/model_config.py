@@ -35,6 +35,11 @@ MutableStrictModelConfig = ConfigDict(strict=True)
 # Immutable model holding non-Pydantic objects (callables, deque).
 FrozenArbitraryModelConfig = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
+# Boundary model holding non-Pydantic objects, dropping unknown keys (asyncio loop context).
+FrozenBoundaryArbitraryModelConfig = ConfigDict(
+    **FrozenBoundaryModelConfig, arbitrary_types_allowed=True
+)
+
 # Mutable model holding non-Pydantic objects (Discord message state).
 MutableArbitraryModelConfig = ConfigDict(arbitrary_types_allowed=True)
 
