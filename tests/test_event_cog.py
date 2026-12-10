@@ -453,44 +453,15 @@ class TestMemberEvents:
     """Tests for member event handlers."""
 
     @pytest.mark.asyncio
-    async def test_on_member_join_logs_member(self, event_cog, mock_member, caplog):
-        """Should log member join."""
-        mock_member.guild.system_channel = None
+    async def test_member_join_logs_without_sending_a_message(self, event_cog, mock_member, caplog):
+        channel = AsyncMock()
+        mock_member.guild.system_channel = channel
 
         with caplog.at_level(logging.INFO):
             await event_cog.on_member_join(mock_member)
 
+        channel.send.assert_not_called()
         assert any("Member joined" in record.message for record in caplog.records)
-
-    @pytest.mark.asyncio
-    async def test_on_member_join_sends_welcome(self, event_cog, mock_member):
-        """Should send welcome message to system channel."""
-        mock_channel = AsyncMock()
-        mock_member.guild.system_channel = mock_channel
-
-        await event_cog.on_member_join(mock_member)
-
-        mock_channel.send.assert_called_once()
-        args = mock_channel.send.call_args[0][0]
-        assert mock_member.mention in args
-
-    @pytest.mark.asyncio
-    async def test_on_member_join_handles_no_system_channel(self, event_cog, mock_member):
-        """Should handle missing system channel."""
-        mock_member.guild.system_channel = None
-
-        # Should not raise
-        await event_cog.on_member_join(mock_member)
-
-    @pytest.mark.asyncio
-    async def test_on_member_join_handles_send_error(self, event_cog, mock_member):
-        """Should handle HTTP exception when sending welcome."""
-        mock_channel = AsyncMock()
-        mock_channel.send.side_effect = discord.HTTPException(MagicMock(), "Failed")
-        mock_member.guild.system_channel = mock_channel
-
-        # Should not raise
-        await event_cog.on_member_join(mock_member)
 
     @pytest.mark.asyncio
     async def test_on_member_remove_logs_member(self, event_cog, mock_member, caplog):

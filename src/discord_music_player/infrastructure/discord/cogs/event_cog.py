@@ -143,12 +143,6 @@ class EventCog(BaseCog):
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
         self.logger.info("Member joined: %s (%s) guild=%s", member, member.id, member.guild.id)
-        ch = member.guild.system_channel
-        if ch:
-            try:
-                await ch.send(f"Welcome {member.mention}!")
-            except discord.HTTPException:
-                pass
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
