@@ -8,6 +8,7 @@ Tests for:
 Uses mocking to isolate from infrastructure dependencies.
 """
 
+from contextlib import nullcontext
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -16,6 +17,13 @@ from discord_music_player.application.services.queue_models import EnqueueFailur
 from discord_music_player.domain.music.entities import GuildPlaybackSession, Track
 from discord_music_player.domain.music.enums import LoopMode, PlaybackState
 from discord_music_player.domain.music.wrappers import TrackId
+
+
+@pytest.fixture
+def mock_session_repo():
+    repo = AsyncMock()
+    repo.write = MagicMock(side_effect=lambda: nullcontext(repo))
+    return repo
 
 
 @pytest.fixture
@@ -34,11 +42,6 @@ def mock_history_repo():
 
 class TestQueueApplicationServiceEnqueue:
     """Unit tests for QueueApplicationService.enqueue method."""
-
-    @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
 
     @pytest.fixture
     def mock_queue_domain_service(self):
@@ -153,11 +156,6 @@ class TestQueueApplicationServiceEnqueueNext:
     """Unit tests for QueueApplicationService.enqueue_next method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_queue_domain_service(self):
         """Mock queue domain service."""
         return MagicMock()
@@ -205,11 +203,6 @@ class TestQueueApplicationServiceEnqueueNext:
 
 class TestQueueApplicationServiceOperations:
     """Unit tests for QueueApplicationService queue operations."""
-
-    @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
 
     @pytest.fixture
     def mock_queue_domain_service(self):
@@ -332,11 +325,6 @@ class TestQueueApplicationServiceGetQueue:
     """Unit tests for QueueApplicationService.get_queue method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_queue_domain_service(self):
         """Mock queue domain service."""
         return MagicMock()
@@ -406,11 +394,6 @@ class TestQueueApplicationServiceToggleLoop:
     """Unit tests for QueueApplicationService.toggle_loop method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_queue_domain_service(self):
         """Mock queue domain service."""
         return MagicMock()
@@ -452,15 +435,11 @@ class TestPlaybackApplicationServiceStartPlayback:
     """Unit tests for PlaybackApplicationService.start_playback method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -556,15 +535,11 @@ class TestPlaybackApplicationServiceStopPlayback:
     """Unit tests for PlaybackApplicationService.stop_playback method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -624,15 +599,11 @@ class TestPlaybackApplicationServicePauseResume:
     """Unit tests for PlaybackApplicationService pause/resume methods."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -728,15 +699,11 @@ class TestPlaybackApplicationServiceSkipTrack:
     """Unit tests for PlaybackApplicationService.skip_track method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -868,15 +835,11 @@ class TestPlaybackApplicationServiceCleanup:
     """Unit tests for PlaybackApplicationService.cleanup_guild method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -936,15 +899,11 @@ class TestPlaybackApplicationServiceOnVoiceTrackEnd:
     """Unit tests for PlaybackApplicationService._on_voice_track_end method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -1023,35 +982,31 @@ class TestPlaybackApplicationServiceOnVoiceTrackEnd:
         assert mock_session_repo.get.call_count >= 1
 
     @pytest.mark.asyncio
-    async def test_on_voice_track_end_ignored_when_suppressed(
+    async def test_on_voice_track_end_ignored_while_replacement_is_playing(
         self, service, mock_session_repo, sample_track
     ):
-        """Should ignore the next voice track-end callback when suppressed."""
+        """A completion already dispatched before a replacement cannot advance its queue."""
         session = GuildPlaybackSession(guild_id=123456)
         session.current_track = sample_track
         mock_session_repo.get.return_value = session
 
-        service._ignore_next_voice_track_end.add(123456)
-        service.handle_track_finished = AsyncMock()
+        session.transition_to(PlaybackState.PLAYING)
+        service._voice_adapter.is_playing = MagicMock(return_value=True)
 
         await service._on_voice_track_end(guild_id=123456)
 
-        service.handle_track_finished.assert_not_called()
+        mock_session_repo.save.assert_not_called()
 
 
 class TestPlaybackApplicationServiceSetCallback:
     """Unit tests for PlaybackApplicationService.set_track_finished_callback."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -1097,15 +1052,11 @@ class TestPlaybackApplicationServiceHandleTrackFinished:
     """Unit tests for PlaybackApplicationService.handle_track_finished method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -1271,15 +1222,11 @@ class TestPlaybackApplicationServiceEnsureStreamUrl:
     """Unit tests for PlaybackApplicationService._ensure_stream_url method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -1398,15 +1345,11 @@ class TestPlaybackApplicationServiceStartVoicePlayback:
     """Unit tests for PlaybackApplicationService._start_voice_playback method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -1495,15 +1438,11 @@ class TestPlaybackApplicationServicePauseResumeErrors:
     """Unit tests for PlaybackApplicationService error handling in pause/resume."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -1579,15 +1518,11 @@ class TestPlaybackApplicationServiceStopErrors:
     """Unit tests for PlaybackApplicationService error handling in stop."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_voice_adapter(self):
         """Mock voice adapter."""
         mock = AsyncMock()
         mock.set_on_track_end_callback = MagicMock()
+        mock.get_current_channel_id = MagicMock(return_value=10)
         return mock
 
     @pytest.fixture
@@ -1684,11 +1619,6 @@ class TestQueueApplicationServiceMoveEdgeCases:
     """Edge case tests for QueueApplicationService.move method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_queue_domain_service(self):
         """Mock queue domain service."""
         return MagicMock()
@@ -1733,11 +1663,6 @@ class TestQueueApplicationServiceRemoveEdgeCases:
     """Edge case tests for QueueApplicationService.remove method."""
 
     @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
-
-    @pytest.fixture
     def mock_queue_domain_service(self):
         """Mock queue domain service."""
         return MagicMock()
@@ -1778,11 +1703,6 @@ class TestQueueApplicationServiceRemoveEdgeCases:
 
 class TestQueueApplicationServiceShuffleNoSession:
     """Edge case tests for QueueApplicationService.shuffle with no session."""
-
-    @pytest.fixture
-    def mock_session_repo(self):
-        """Mock session repository."""
-        return AsyncMock()
 
     @pytest.fixture
     def mock_queue_domain_service(self):
@@ -1893,7 +1813,7 @@ class TestSeekPlayback:
         assert adapter.play_calls[0][2].value == 30  # start_seconds passed through
 
     @pytest.mark.asyncio
-    async def test_stop_raises_clears_suppression_and_returns_false(self):
+    async def test_stop_raises_leaves_old_player_untouched(self):
         from discord_music_player.domain.music.entities import GuildPlaybackSession
         from discord_music_player.domain.music.wrappers import StartSeconds
 
@@ -1907,7 +1827,6 @@ class TestSeekPlayback:
         result = await svc.seek_playback(guild_id=1, start_seconds=StartSeconds(value=10))
 
         assert result is False
-        assert 1 not in svc._ignore_next_voice_track_end  # cleared in except
         assert adapter.play_calls == []  # never reached play()
 
     @pytest.mark.asyncio
@@ -1976,6 +1895,138 @@ class TestSeekPlayback:
         assert adapter.stop_calls == []  # never reached stop()
 
 
+@pytest.mark.asyncio
+async def test_seek_position_follows_audio_across_pause_and_resume(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from discord_music_player.domain.music import entities
+    from discord_music_player.domain.music.wrappers import StartSeconds
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(entities, "utcnow", lambda: now)
+    session = GuildPlaybackSession(guild_id=1)
+    session.enqueue(_make_track())
+    repo = StubSessionRepo()
+    repo.seed(session)
+    voice = StubVoiceAdapter()
+    svc = _make_service(session_repo=repo, voice_adapter=voice)
+
+    assert await svc.start_playback(1, start_seconds=StartSeconds(value=30))
+    now += timedelta(seconds=4.5)
+    assert await svc.pause_playback(1)
+    now += timedelta(minutes=5)
+    assert session.elapsed_seconds == 34
+    assert await svc.seek_relative(1, 10) == 44
+    assert voice.is_paused(1)
+    now += timedelta(minutes=5)
+    assert session.elapsed_seconds == 44
+    assert await svc.resume_playback(1)
+    now += timedelta(seconds=3)
+    assert await svc.seek_relative(1, -7) == 40
+    assert await svc.seek_relative(1, -1000) == 0
+    stop_count = len(voice.stop_calls)
+    assert await svc.seek_relative(1, 181) is None
+    assert len(voice.stop_calls) == stop_count
+    assert await svc.seek_playback(1, start_seconds=StartSeconds(value=120))
+    assert session.elapsed_seconds == 120
+
+
+@pytest.mark.asyncio
+async def test_concurrent_relative_seeks_compose_in_click_order():
+    import asyncio
+
+    session = GuildPlaybackSession(guild_id=1)
+    session.start_playback(_make_track())
+    repo = StubSessionRepo()
+    repo.seed(session)
+    voice = StubVoiceAdapter()
+    original_play = voice.play
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed_play(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return await original_play(*args, **kwargs)
+
+    voice.play = delayed_play
+    svc = _make_service(session_repo=repo, voice_adapter=voice)
+    first = asyncio.create_task(svc.seek_relative(1, 10))
+    await entered.wait()
+    second = asyncio.create_task(svc.seek_relative(1, 10))
+    await asyncio.sleep(0)
+    assert not second.done()
+    release.set()
+    assert await asyncio.gather(first, second) == [10, 20]
+    assert [call[2].value for call in voice.play_calls] == [10, 20]
+
+
+@pytest.mark.asyncio
+async def test_seek_failure_state_matches_whether_old_audio_stopped():
+    session = GuildPlaybackSession(guild_id=1)
+    session.start_playback(_make_track(with_stream=False))
+    repo = StubSessionRepo()
+    repo.seed(session)
+    voice = StubVoiceAdapter(play_returns=False)
+    resolver = StubAudioResolver(raises=True)
+    svc = _make_service(session_repo=repo, voice_adapter=voice, audio_resolver=resolver)
+    assert await svc.seek_relative(1, 10) is None
+    assert session.is_playing and not voice.stop_calls
+    resolver.raises = False
+    resolver.resolved_track = _make_track()
+    assert await svc.seek_relative(1, 10) is None
+    assert session.is_idle and session.current_track.id == _make_track().id
+    assert session.elapsed_seconds == 0
+    assert await svc.seek_relative(1, 10) is None
+
+
+@pytest.mark.asyncio
+async def test_skip_waits_for_resolving_seek_and_leaves_next_track_at_zero():
+    import asyncio
+
+    session = GuildPlaybackSession(guild_id=1)
+    session.start_playback(_make_track("old", with_stream=False))
+    session.enqueue(_make_track("next"))
+    repo = StubSessionRepo()
+    repo.seed(session)
+    voice = StubVoiceAdapter()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def resolve(_):
+        entered.set()
+        await release.wait()
+        return _make_track("old")
+
+    resolver = StubAudioResolver()
+    resolver.resolve = resolve
+    svc = _make_service(session_repo=repo, voice_adapter=voice, audio_resolver=resolver)
+    seek = asyncio.create_task(svc.seek_relative(1, 60))
+    await entered.wait()
+    skip = asyncio.create_task(svc.skip_track(1))
+    await asyncio.sleep(0)
+    assert not skip.done()
+    release.set()
+    assert await seek == 60
+    assert (await skip).id.value == "old"
+    assert session.current_track.id.value == "next"
+    assert session.elapsed_seconds == 0
+    assert [track.id.value for _, track, _ in voice.play_calls] == ["old", "next"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_duration_obeys_offset_type_limit_without_stopping_audio():
+    session = GuildPlaybackSession(guild_id=1)
+    session.start_playback(_make_track().model_copy(update={"duration_seconds": None}))
+    repo = StubSessionRepo()
+    repo.seed(session)
+    voice = StubVoiceAdapter()
+    svc = _make_service(session_repo=repo, voice_adapter=voice)
+    assert await svc.seek_relative(1, 86401) is None
+    assert not voice.stop_calls
+    assert await svc.seek_relative(1, 86400) == 86400
+
+
 # --- skip_track / stop_playback exception paths ----------------------------
 
 
@@ -2001,11 +2052,10 @@ class TestPlaybackExceptionPaths:
 
         assert skipped is not None
         assert skipped.id.value == "current"
-        # Suppression cleared after stop raised
-        assert 1 not in svc._ignore_next_voice_track_end
+        assert adapter.play_calls[-1][1].id == next_track.id
 
     @pytest.mark.asyncio
-    async def test_stop_playback_when_stop_raises_returns_false_and_clears_flag(self):
+    async def test_stop_playback_when_stop_raises_preserves_playing_session(self):
         from discord_music_player.domain.music.entities import GuildPlaybackSession
 
         session = GuildPlaybackSession(guild_id=1)
@@ -2019,7 +2069,7 @@ class TestPlaybackExceptionPaths:
         result = await svc.stop_playback(guild_id=1)
 
         assert result is False
-        assert 1 not in svc._ignore_next_voice_track_end
+        assert session.is_playing
 
 
 # --- _persist_playback_state and helpers -----------------------------------
@@ -2034,24 +2084,6 @@ class TestPersistPlaybackState:
         # Should not raise; should not save
         await svc._persist_playback_state(guild_id=1, current_track=None)
         assert repo.save_calls == []
-
-    @pytest.mark.asyncio
-    async def test_remove_from_queue_when_track_absent_logs_warning(self, caplog):
-        from discord_music_player.domain.music.entities import GuildPlaybackSession
-
-        session = GuildPlaybackSession(guild_id=1)
-        repo = StubSessionRepo()
-        repo.seed(session)
-        svc = _make_service(session_repo=repo)
-
-        target = _make_track("not-in-queue")
-        with caplog.at_level("WARNING"):
-            await svc._persist_playback_state(
-                guild_id=1, current_track=target, remove_from_queue=True
-            )
-
-        assert "Expected track not found" in caplog.text
-        assert repo.save_calls  # still saves
 
     @pytest.mark.asyncio
     async def test_invalid_state_transition_logs_warning_and_skips(self, caplog):
@@ -2072,53 +2104,6 @@ class TestPersistPlaybackState:
         assert "Skipping invalid transition" in caplog.text
         # State remained IDLE
         assert repo._sessions[1].state == PlaybackState.IDLE
-
-
-class TestTrackMatching:
-    def test_tracks_match_uses_id_and_requested_at_when_present(self):
-        from datetime import UTC, datetime
-
-        svc = _make_service()
-        ts = datetime(2026, 1, 1, tzinfo=UTC)
-        a = Track(
-            id=TrackId(value="x"),
-            title="x",
-            webpage_url="https://yt/x",
-            requested_by_id=1,
-            requested_at=ts,
-        )
-        b = a.model_copy()
-        c = a.model_copy(update={"requested_at": datetime(2026, 1, 2, tzinfo=UTC)})
-
-        assert svc._tracks_match(a, b) is True
-        assert svc._tracks_match(a, c) is False
-
-    def test_tracks_match_falls_back_to_url_and_requester(self):
-        svc = _make_service()
-        a = Track(
-            id=TrackId(value="x"),
-            title="x",
-            webpage_url="https://yt/x",
-            requested_by_id=1,
-        )
-        b = a.model_copy()
-        d = a.model_copy(update={"requested_by_id": 2})
-
-        assert svc._tracks_match(a, b) is True
-        assert svc._tracks_match(a, d) is False
-
-    def test_remove_first_matching_returns_false_on_empty_queue(self):
-        svc = _make_service()
-        target = _make_track("x")
-        assert svc._remove_first_matching_track([], target) is False
-
-    def test_remove_first_matching_pops_match(self):
-        svc = _make_service()
-        a = _make_track("a")
-        b = _make_track("b")
-        queue = [a, b]
-        assert svc._remove_first_matching_track(queue, b) is True
-        assert queue == [a]
 
 
 # =============================================================================
@@ -2216,8 +2201,8 @@ class TestEnqueueBatch:
             for i in range(5)
         ]
         result = await svc.enqueue_batch(guild_id=1, tracks=tracks, user_id=1, user_name="U")
-        # Only one slot was free; remaining four hit the BusinessRuleViolationError
         assert result.enqueued == 1
+        assert [track.id for track in result.accepted_tracks] == [tracks[0].id]
 
     @pytest.mark.asyncio
     async def test_should_start_false_when_count_zero(self):

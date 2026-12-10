@@ -51,21 +51,9 @@ class TrackRow(BaseModel):
     requested_by_name: NonEmptyStr | None = None
     requested_at: OptionalNonEmptyStr = None
 
-    def to_track(self, *, id_from_url: bool = False) -> Track:
-        """Convert to a domain ``Track``.
-
-        Field coercions (``track_id`` str → ``TrackId``, ``requested_at``
-        ISO string → ``datetime``) are handled by ``Track``'s own
-        ``field_validator``s.
-
-        Args:
-            id_from_url: When ``True``, derive the ``TrackId`` from
-                ``webpage_url`` (queue_tracks pattern).  When ``False``,
-                use the stored ``track_id`` directly (track_history pattern).
-        """
+    def to_track(self) -> Track:
         data = self.model_dump()
-        track_id_str = data.pop("track_id")
-        data["id"] = TrackId.from_url(self.webpage_url) if id_from_url else track_id_str
+        data["id"] = data.pop("track_id")
         return Track.model_validate(data)
 
 

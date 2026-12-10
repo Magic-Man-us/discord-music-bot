@@ -100,34 +100,38 @@ class RadioApplicationService:
         for immediate playback, and stores the remainder in the pool.
         """
         async with self._toggle_locks[guild_id]:
-            return await self._toggle_radio_locked(
-                guild_id=guild_id,
-                user_id=user_id,
-                user_name=user_name,
-                channel_id=channel_id,
-                count=count,
+            if self.is_enabled(guild_id):
+                self.disable_radio(guild_id)
+                return RadioDisabled(message="Radio disabled.")
+            current_track = await self._get_base_track(guild_id)
+            if current_track is None:
+                return RadioDisabled(message="No track is currently playing.")
+            return await self._enable_radio_locked(
+                guild_id, current_track, user_id, user_name, channel_id, count
             )
 
-    async def _toggle_radio_locked(
+    async def enable_if_idle(
+        self, guild_id: DiscordSnowflake, seed: Track
+    ) -> RadioToggleResult | None:
+        async with self._toggle_locks[guild_id]:
+            session = await self._session_repo.get(guild_id)
+            if self.is_enabled(guild_id) or session is None or session.has_tracks:
+                return None
+            return await self._enable_radio_locked(
+                guild_id, seed, seed.requested_by_id, seed.requested_by_name or "Auto-DJ"
+            )
+
+    async def _enable_radio_locked(
         self,
         guild_id: DiscordSnowflake,
+        current_track: Track,
         user_id: DiscordSnowflake | None,
-        user_name: NonEmptyStr = "Radio",
+        user_name: NonEmptyStr,
         channel_id: DiscordSnowflake | None = None,
         count: int | None = None,
     ) -> RadioToggleResult:
-        if self.is_enabled(guild_id):
-            self.disable_radio(guild_id)
-            return RadioDisabled(message="Radio disabled.")
-
-        session = await self._session_repo.get(guild_id)
-        if session is None or session.current_track is None:
-            return RadioDisabled(message="No track is currently playing.")
-
         if not await self._ai_client.is_available():
             return RadioDisabled(message="AI service unavailable.")
-
-        current_track = session.current_track
 
         # Create state with user/channel context for pool-exhaustion events
         state = RadioState(
@@ -141,6 +145,8 @@ class RadioApplicationService:
 
         # Fetch a full batch from AI, seeded with recent session history
         exclude_ids = await self._collect_exclude_ids(guild_id)
+        if current_track.id.value not in exclude_ids:
+            exclude_ids.append(current_track.id.value)
         recent_tracks = await self._history_repo.get_recent(guild_id, limit=_SMART_SEED_LIMIT)
         recommendations = await self._fetch_recommendations(
             current_track,

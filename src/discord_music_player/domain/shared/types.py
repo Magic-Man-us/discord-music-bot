@@ -192,9 +192,16 @@ BYTES_PER_MB: int = 1024 * 1024
 
 # ── Domain-specific numeric constraints ─────────────────────────────
 
+MAX_DURATION_SECONDS = 86_400
+
 DurationSeconds = Annotated[
     int,
-    Field(ge=0, le=86_400, description="Track duration in seconds (0 .. 86400).", examples=[210]),
+    Field(
+        ge=0,
+        le=MAX_DURATION_SECONDS,
+        description="Track duration in seconds (0 .. 86400).",
+        examples=[210],
+    ),
 ]
 
 QueuePositionInt = Annotated[
@@ -221,7 +228,7 @@ FollowTrackCount = Annotated[
     Field(
         ge=1,
         le=25,
-        description="Tracks to mirror before /playmine auto-stops (1 .. 25).",
+        description="Tracks to mirror before /follow auto-stops (1 .. 25).",
         examples=[5],
     ),
 ]

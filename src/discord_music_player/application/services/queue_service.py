@@ -39,37 +39,41 @@ class QueueApplicationService:
         user_id: DiscordSnowflake | None,
         user_name: NonEmptyStr,
     ) -> EnqueueResult:
-        session = await self._session_repo.get_or_create(guild_id)
-        was_idle = session.current_track is None
+        async with self._session_repo.write() as sessions:
+            session = await sessions.get_or_create(guild_id)
+            was_idle = session.current_track is None
 
-        track_with_requester = track.with_requester(
-            user_id=user_id,
-            user_name=user_name,
-            requested_at=utcnow(),
-        )
+            track_with_requester = track.with_requester(
+                user_id=user_id,
+                user_name=user_name,
+                requested_at=utcnow(),
+            )
 
-        try:
-            position = session.enqueue(track_with_requester)
-        except BusinessRuleViolationError as exc:
-            return EnqueueFailure(message=exc.message)
+            try:
+                position = session.enqueue(track_with_requester)
+            except BusinessRuleViolationError as exc:
+                return EnqueueFailure(message=exc.message)
 
-        await self._session_repo.save(session)
-        logger.info(
-            "Enqueued track '%s' at position %s in guild %s", track.title, position.value, guild_id
-        )
+            await sessions.save(session)
+            logger.info(
+                "Enqueued track '%s' at position %s in guild %s",
+                track.title,
+                position.value,
+                guild_id,
+            )
 
-        message = (
-            f"Now playing: {track.title}"
-            if was_idle
-            else f"Added to queue at position {position.value + 1}"
-        )
-        return EnqueueOk(
-            track=track_with_requester,
-            position=position.value,
-            queue_length=session.queue_length,
-            should_start=was_idle,
-            message=message,
-        )
+            message = (
+                f"Now playing: {track.title}"
+                if was_idle
+                else f"Added to queue at position {position.value + 1}"
+            )
+            return EnqueueOk(
+                track=track_with_requester,
+                position=position.value,
+                queue_length=session.queue_length,
+                should_start=was_idle,
+                message=message,
+            )
 
     async def enqueue_next(
         self,
@@ -78,28 +82,29 @@ class QueueApplicationService:
         user_id: DiscordSnowflake | None,
         user_name: NonEmptyStr,
     ) -> EnqueueResult:
-        session = await self._session_repo.get_or_create(guild_id)
+        async with self._session_repo.write() as sessions:
+            session = await sessions.get_or_create(guild_id)
 
-        track_with_requester = track.with_requester(
-            user_id=user_id,
-            user_name=user_name,
-            requested_at=utcnow(),
-        )
+            track_with_requester = track.with_requester(
+                user_id=user_id,
+                user_name=user_name,
+                requested_at=utcnow(),
+            )
 
-        try:
-            position = session.enqueue_next(track_with_requester)
-        except BusinessRuleViolationError as exc:
-            return EnqueueFailure(message=exc.message)
+            try:
+                position = session.enqueue_next(track_with_requester)
+            except BusinessRuleViolationError as exc:
+                return EnqueueFailure(message=exc.message)
 
-        await self._session_repo.save(session)
-        logger.info("Enqueued track '%s' to play next in guild %s", track.title, guild_id)
+            await sessions.save(session)
+            logger.info("Enqueued track '%s' to play next in guild %s", track.title, guild_id)
 
-        return EnqueueOk(
-            track=track_with_requester,
-            position=position.value,
-            queue_length=session.queue_length,
-            message="Added to play next",
-        )
+            return EnqueueOk(
+                track=track_with_requester,
+                position=position.value,
+                queue_length=session.queue_length,
+                message="Added to play next",
+            )
 
     async def enqueue_batch(
         self,
@@ -110,82 +115,94 @@ class QueueApplicationService:
     ) -> BatchEnqueueResult:
         """Enqueue multiple tracks in a single session load/save cycle."""
         if not tracks:
-            return BatchEnqueueResult(enqueued=0, should_start=False)
+            return BatchEnqueueResult()
 
-        session = await self._session_repo.get_or_create(guild_id)
-        should_start = session.current_track is None
+        async with self._session_repo.write() as sessions:
+            session = await sessions.get_or_create(guild_id)
+            should_start = session.current_track is None
 
-        now = utcnow()
-        count = 0
-        for track in tracks:
-            tagged = track.with_requester(user_id=user_id, user_name=user_name, requested_at=now)
-            try:
-                session.enqueue(tagged)
-                count += 1
-            except BusinessRuleViolationError:
-                continue
+            now = utcnow()
+            accepted: list[Track] = []
+            for track in tracks:
+                tagged = track.with_requester(
+                    user_id=user_id, user_name=user_name, requested_at=now
+                )
+                try:
+                    session.enqueue(tagged)
+                except BusinessRuleViolationError:
+                    continue
+                accepted.append(tagged)
 
-        if count > 0:
-            await self._session_repo.save(session)
-            logger.info("Batch-enqueued %d/%d tracks in guild %s", count, len(tracks), guild_id)
+            if accepted:
+                await sessions.save(session)
+                logger.info(
+                    "Batch-enqueued %d/%d tracks in guild %s", len(accepted), len(tracks), guild_id
+                )
 
-        return BatchEnqueueResult(enqueued=count, should_start=should_start and count > 0)
+            return BatchEnqueueResult(
+                accepted_tracks=tuple(accepted), should_start=should_start and bool(accepted)
+            )
 
     async def remove(self, guild_id: DiscordSnowflake, position: QueuePositionInt) -> Track | None:
-        session = await self._session_repo.get(guild_id)
-        if session is None:
-            return None
+        async with self._session_repo.write() as sessions:
+            session = await sessions.get(guild_id)
+            if session is None:
+                return None
 
-        track = session.remove_at(position)
-        if track:
-            await self._session_repo.save(session)
-            logger.info("Removed track '%s' from queue in guild %s", track.title, guild_id)
+            track = session.remove_at(position)
+            if track:
+                await sessions.save(session)
+                logger.info("Removed track '%s' from queue in guild %s", track.title, guild_id)
 
-        return track
+            return track
 
     async def clear(self, guild_id: DiscordSnowflake) -> int:
-        session = await self._session_repo.get(guild_id)
-        if session is None:
-            return 0
+        async with self._session_repo.write() as sessions:
+            session = await sessions.get(guild_id)
+            if session is None:
+                return 0
 
-        count = session.clear_queue()
-        await self._session_repo.save(session)
-        logger.info("Cleared %s tracks from queue in guild %s", count, guild_id)
-        return count
+            count = session.clear_queue()
+            await sessions.save(session)
+            logger.info("Cleared %s tracks from queue in guild %s", count, guild_id)
+            return count
 
     async def clear_recommendations(self, guild_id: DiscordSnowflake) -> int:
-        session = await self._session_repo.get(guild_id)
-        if session is None:
-            return 0
+        async with self._session_repo.write() as sessions:
+            session = await sessions.get(guild_id)
+            if session is None:
+                return 0
 
-        count = session.clear_recommendations()
-        await self._session_repo.save(session)
-        logger.info("Cleared %d AI recommendations from queue in guild %s", count, guild_id)
-        return count
+            count = session.clear_recommendations()
+            await sessions.save(session)
+            logger.info("Cleared %d AI recommendations from queue in guild %s", count, guild_id)
+            return count
 
     async def shuffle(self, guild_id: DiscordSnowflake) -> bool:
-        session = await self._session_repo.get(guild_id)
-        if session is None or not session.queue:
-            return False
+        async with self._session_repo.write() as sessions:
+            session = await sessions.get(guild_id)
+            if session is None or not session.queue:
+                return False
 
-        session.shuffle()
-        await self._session_repo.save(session)
-        logger.info("Shuffled queue in guild %s", guild_id)
-        return True
+            session.shuffle()
+            await sessions.save(session)
+            logger.info("Shuffled queue in guild %s", guild_id)
+            return True
 
     async def move(
         self, guild_id: DiscordSnowflake, from_pos: QueuePositionInt, to_pos: QueuePositionInt
     ) -> bool:
-        session = await self._session_repo.get(guild_id)
-        if session is None:
-            return False
+        async with self._session_repo.write() as sessions:
+            session = await sessions.get(guild_id)
+            if session is None:
+                return False
 
-        success = session.move_track(from_pos, to_pos)
-        if success:
-            await self._session_repo.save(session)
-            logger.info("Moved track from %s to %s in guild %s", from_pos, to_pos, guild_id)
+            success = session.move_track(from_pos, to_pos)
+            if success:
+                await sessions.save(session)
+                logger.info("Moved track from %s to %s in guild %s", from_pos, to_pos, guild_id)
 
-        return success
+            return success
 
     async def get_queue(self, guild_id: DiscordSnowflake) -> QueueSnapshot:
         session = await self._session_repo.get(guild_id)
@@ -219,8 +236,9 @@ class QueueApplicationService:
         )
 
     async def toggle_loop(self, guild_id: DiscordSnowflake) -> LoopMode:
-        session = await self._session_repo.get_or_create(guild_id)
-        new_mode = session.toggle_loop()
-        await self._session_repo.save(session)
-        logger.info("Loop mode changed to %s in guild %s", new_mode.value, guild_id)
-        return new_mode
+        async with self._session_repo.write() as sessions:
+            session = await sessions.get_or_create(guild_id)
+            new_mode = session.toggle_loop()
+            await sessions.save(session)
+            logger.info("Loop mode changed to %s in guild %s", new_mode.value, guild_id)
+            return new_mode

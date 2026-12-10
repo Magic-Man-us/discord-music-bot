@@ -87,13 +87,16 @@ def make_user_only(user_id=1):
     return user
 
 
+_MEMBER_VOICE_CHANNEL = object()
+
+
 def make_interaction(
     *,
     user=None,
     guild_id=1,
     has_guild=True,
     response_done=False,
-    bot_voice_channel_id=None,
+    bot_voice_channel_id=_MEMBER_VOICE_CHANNEL,
 ):
     """Build a `discord.Interaction` stub.
 
@@ -120,16 +123,18 @@ def make_interaction(
     interaction.followup = MagicMock()
     interaction.followup.send = AsyncMock()
 
-    client_guild = MagicMock()
-    if bot_voice_channel_id is not None:
-        client_guild.voice_client = MagicMock()
-        client_guild.voice_client.channel = MagicMock(spec=discord.VoiceChannel)
-        client_guild.voice_client.channel.id = bot_voice_channel_id
-    else:
-        client_guild.voice_client = None
+    if interaction.guild is not None:
+        if bot_voice_channel_id is _MEMBER_VOICE_CHANNEL:
+            voice = interaction.user.voice if isinstance(interaction.user, discord.Member) else None
+            bot_voice_channel_id = voice.channel.id if voice and voice.channel else None
+        if bot_voice_channel_id is not None:
+            interaction.guild.voice_client = MagicMock(spec=discord.VoiceClient)
+            interaction.guild.voice_client.channel = make_voice_channel(bot_voice_channel_id)
+        else:
+            interaction.guild.voice_client = None
 
     interaction.client = MagicMock()
-    interaction.client.get_guild = MagicMock(return_value=client_guild)
+    interaction.client.get_guild = MagicMock(return_value=interaction.guild)
 
     return interaction
 
@@ -176,6 +181,11 @@ class StubSessionRepo:
         self.save_calls = []
         self.delete_calls = []
 
+    def write(self):
+        from contextlib import nullcontext
+
+        return nullcontext(self)
+
     async def get(self, guild_id):
         return self._sessions.get(guild_id)
 
@@ -189,6 +199,9 @@ class StubSessionRepo:
     async def save(self, session):
         self.save_calls.append(session)
         self._sessions[session.guild_id] = session
+
+    async def save_recovery_state(self, session, *, restored=False):
+        await self.save(session)
 
     async def delete(self, guild_id):
         self.delete_calls.append(guild_id)
@@ -236,30 +249,56 @@ class StubVoiceAdapter:
         self.resume_calls = []
         self.disconnect_calls = []
         self._track_end_callback = None
+        self._playing = set()
+        self._paused = set()
+
+        self.channel_id = 10
+
+    def get_current_channel_id(self, guild_id):
+        return self.channel_id
+
+    async def ensure_connected(self, guild_id, channel_id):
+        self.channel_id = channel_id
+        return True
 
     async def play(self, guild_id, track, *, start_seconds=None):
         self.play_calls.append((guild_id, track, start_seconds))
         if self.play_raises:
             raise RuntimeError("StubVoiceAdapter.play forced error")
+        if self.play_returns:
+            self._playing.add(guild_id)
+            self._paused.discard(guild_id)
         return self.play_returns
 
     async def stop(self, guild_id):
         self.stop_calls.append(guild_id)
         if self.stop_raises:
             raise RuntimeError("StubVoiceAdapter.stop forced error")
+        self._playing.discard(guild_id)
+        self._paused.discard(guild_id)
         return True
 
     async def pause(self, guild_id):
         self.pause_calls.append(guild_id)
         if self.pause_raises:
             raise RuntimeError("StubVoiceAdapter.pause forced error")
+        self._playing.discard(guild_id)
+        self._paused.add(guild_id)
         return True
 
     async def resume(self, guild_id):
         self.resume_calls.append(guild_id)
         if self.resume_raises:
             raise RuntimeError("StubVoiceAdapter.resume forced error")
+        self._paused.discard(guild_id)
+        self._playing.add(guild_id)
         return True
+
+    def is_playing(self, guild_id):
+        return guild_id in self._playing
+
+    def is_paused(self, guild_id):
+        return guild_id in self._paused
 
     async def disconnect(self, guild_id):
         self.disconnect_calls.append(guild_id)

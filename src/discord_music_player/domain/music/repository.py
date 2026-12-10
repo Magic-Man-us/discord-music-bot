@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
+from typing import Protocol
 
 from pydantic import BaseModel
 
@@ -48,8 +50,28 @@ TrackGenreMap = dict[NonEmptyStr, NonEmptyStr]
 """Mapping of track_id → genre name, as returned by the AI classifier and stored in the DB."""
 
 
+class SessionWriter(Protocol):
+    """Session operations sharing one write transaction."""
+
+    async def get(self, guild_id: DiscordSnowflake) -> GuildPlaybackSession | None: ...
+
+    async def get_or_create(self, guild_id: DiscordSnowflake) -> GuildPlaybackSession: ...
+
+    async def save(self, session: GuildPlaybackSession) -> None: ...
+
+
 class SessionRepository(ABC):
     """Abstract repository for guild playback sessions."""
+
+    @abstractmethod
+    def write(self) -> AbstractAsyncContextManager[SessionWriter]:
+        """Serialize session read/modify/write operations until commit."""
+        ...
+
+    @abstractmethod
+    async def delete_if_empty(self, guild_id: DiscordSnowflake) -> bool:
+        """Return True if the session was absent or removed with no current or queued track."""
+        ...
 
     @abstractmethod
     async def get(self, guild_id: DiscordSnowflake) -> GuildPlaybackSession | None:
@@ -64,6 +86,13 @@ class SessionRepository(ABC):
     @abstractmethod
     async def save(self, session: GuildPlaybackSession) -> None:
         """Save a session."""
+        ...
+
+    @abstractmethod
+    async def save_recovery_state(
+        self, session: GuildPlaybackSession, *, restored: bool = False
+    ) -> None:
+        """Persist the playback clock without replacing queued entries or queue settings."""
         ...
 
     @abstractmethod

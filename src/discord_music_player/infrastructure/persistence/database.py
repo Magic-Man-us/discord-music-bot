@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator, Iterable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
+from weakref import WeakValueDictionary
 
 import aiosqlite
 from pydantic import BaseModel, Field
@@ -41,6 +43,8 @@ SqlRow = dict[str, SqliteValue]
 # ── Constants ──────────────────────────────────────────────────────────
 
 _MEMORY_PATH: Final[str] = ":memory:"
+# Shared-cache SQLite reports SQLITE_LOCKED immediately instead of using busy_timeout.
+_memory_locks: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakValueDictionary()
 
 _TABLE_QUEUE_TRACKS: Final[str] = "queue_tracks"
 _TABLE_TRACK_HISTORY: Final[str] = "track_history"
@@ -132,6 +136,9 @@ EXPECTED_SCHEMA = ExpectedSchema(
             "created_at",
             "last_activity",
             "playback_started_at",
+            "playback_paused_at",
+            "playback_checkpoint_at",
+            "playback_channel_id",
         ],
         _TABLE_QUEUE_TRACKS: [
             "id",
@@ -339,6 +346,9 @@ class Database:
         # Migration: add columns that may not exist in older schemas
         _migration_columns = [
             ("guild_sessions", "playback_started_at", _SQLiteType.TEXT),
+            ("guild_sessions", "playback_paused_at", _SQLiteType.TEXT),
+            ("guild_sessions", "playback_checkpoint_at", _SQLiteType.TEXT),
+            ("guild_sessions", "playback_channel_id", _SQLiteType.INTEGER),
             (_TABLE_QUEUE_TRACKS, "artist", _SQLiteType.TEXT),
             (_TABLE_QUEUE_TRACKS, "uploader", _SQLiteType.TEXT),
             (_TABLE_QUEUE_TRACKS, "like_count", _SQLiteType.INTEGER),
@@ -350,6 +360,12 @@ class Database:
         ]
         for table, column, col_type in _migration_columns:
             await self._ensure_column(conn, table, column, col_type)
+
+        # Last activity is the last recorded position estimate for legacy paused sessions.
+        await conn.execute(
+            "UPDATE guild_sessions SET playback_paused_at = last_activity "
+            "WHERE state = 'paused' AND playback_paused_at IS NULL"
+        )
 
         await conn.execute(
             """
@@ -500,17 +516,18 @@ class Database:
 
     @asynccontextmanager
     async def connection(self) -> AsyncGenerator[aiosqlite.Connection, None]:
-        conn = await self._connect()
-        try:
-            yield conn
-        except Exception:
+        guard = (
+            _memory_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+            if self._is_memory
+            else nullcontext()
+        )
+        async with guard:
+            conn = await self._connect()
             try:
-                await conn.rollback()
-            except Exception:
-                pass
-            raise
-        finally:
-            await conn.close()
+                yield conn
+            finally:
+                # Closing an uncommitted connection rolls back, including on cancellation.
+                await conn.close()
 
     @asynccontextmanager
     async def transaction(self) -> AsyncGenerator[aiosqlite.Connection, None]:

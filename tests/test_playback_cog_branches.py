@@ -122,6 +122,7 @@ def _container(**overrides) -> FakeContainer:
     playback_service.resume_playback = AsyncMock(return_value=True)
     playback_service.stop_playback = AsyncMock(return_value=True)
     playback_service.seek_playback = AsyncMock(return_value=True)
+    playback_service.seek_relative = AsyncMock(return_value=None)
     playback_service.skip_track = AsyncMock(return_value=None)
     playback_service.cleanup_guild = AsyncMock()
 
@@ -157,7 +158,7 @@ def _container(**overrides) -> FakeContainer:
     queue_service.enqueue = AsyncMock(return_value=MagicMock(success=True, should_start=False))
     queue_service.enqueue_next = AsyncMock(return_value=MagicMock(success=True))
     queue_service.enqueue_batch = AsyncMock(
-        return_value=BatchEnqueueResult(enqueued=0, should_start=False)
+        return_value=BatchEnqueueResult()
     )
     queue_service.clear = AsyncMock(return_value=0)
 
@@ -711,6 +712,21 @@ class TestSeekCommand:
         cog.container.playback_service.seek_playback.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("timestamp", ["1:30", "+10m"])
+    async def test_seek_from_other_room_is_refused_before_playback(self, timestamp):
+        member = make_member()
+        member.voice = make_voice_state(channel=make_voice_channel(10, members=[member]))
+        interaction = make_interaction(user=member, guild_id=42, bot_voice_channel_id=20)
+        cog = _make_cog()
+
+        await cog.seek.callback(cog, interaction, timestamp=timestamp)
+
+        assert "Join my voice channel" in interaction.response.send_message.call_args.args[0]
+        interaction.response.defer.assert_not_awaited()
+        cog.container.playback_service.seek_relative.assert_not_awaited()
+        cog.container.playback_service.seek_playback.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_happy_path_calls_seek_service(self):
         member, interaction = _interaction_in_voice()
         cog = _make_cog()
@@ -729,9 +745,7 @@ class TestPlaynextCommand:
     @pytest.mark.asyncio
     async def test_voice_guard_fail(self):
         cog = _make_cog()
-        await cog.playnext.callback(
-            cog, make_interaction(user=make_member(voice=None)), query="song"
-        )
+        await cog._playnext(make_interaction(user=make_member(voice=None)), query="song")
         cog.container.queue_service.enqueue_next.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -740,7 +754,7 @@ class TestPlaynextCommand:
         container = _container()
         container.audio_resolver.resolve = AsyncMock(return_value=None)
         cog = _make_cog(container)
-        await cog.playnext.callback(cog, interaction, query="missing")
+        await cog._playnext(interaction, query="missing")
         msg = interaction.followup.send.call_args.args[0]
         assert "Couldn't find" in msg
 
@@ -754,7 +768,7 @@ class TestPlaynextCommand:
             return_value=EnqueueFailure(message="queue is full")
         )
         cog = _make_cog(container)
-        await cog.playnext.callback(cog, interaction, query="any")
+        await cog._playnext(interaction, query="any")
         msg = interaction.followup.send.call_args.args[0]
         assert msg == "queue is full"
 
@@ -770,7 +784,7 @@ class TestPlaynextCommand:
         sent.delete = AsyncMock()
         interaction.followup.send = AsyncMock(return_value=sent)
         cog = _make_cog(container)
-        await cog.playnext.callback(cog, interaction, query="any")
+        await cog._playnext(interaction, query="any")
         # First positional is the "Up next:" message
         first_call_args = interaction.followup.send.call_args_list[0].args
         assert "Up next" in first_call_args[0]
@@ -784,7 +798,7 @@ class TestPlaynextCommand:
         container.audio_resolver.resolve = AsyncMock(side_effect=RuntimeError("boom"))
         cog = _make_cog(container)
         cog.logger = MagicMock()
-        await cog.playnext.callback(cog, interaction, query="any")
+        await cog._playnext(interaction, query="any")
         # Generic failure message
         msg = interaction.followup.send.call_args.args[0]
         assert "Command failed" in msg
@@ -792,12 +806,14 @@ class TestPlaynextCommand:
 
 class TestSeekZeroAndOutcomes:
     @pytest.mark.asyncio
-    async def test_zero_timestamp_rejected(self):
-        member, interaction = _interaction_in_voice()
+    async def test_zero_timestamp_restarts_current_track(self):
+        _, interaction = _interaction_in_voice()
         cog = _make_cog()
         await cog.seek.callback(cog, interaction, timestamp="0")
-        msg = interaction.response.send_message.call_args.args[0]
-        assert "greater than 0" in msg
+        cog.container.playback_service.seek_playback.assert_awaited_once_with(
+            42, start_seconds=StartSeconds(value=0)
+        )
+        interaction.followup.send.assert_awaited_once_with("Seeked to **0:00**.", ephemeral=True)
 
     @pytest.mark.asyncio
     async def test_seek_returns_false_message(self):
@@ -806,9 +822,8 @@ class TestSeekZeroAndOutcomes:
         container.playback_service.seek_playback = AsyncMock(return_value=False)
         cog = _make_cog(container)
         await cog.seek.callback(cog, interaction, timestamp="0:30")
-        # Latest send_message is the "Nothing is playing to seek" reply
-        msg = interaction.response.send_message.call_args.args[0]
-        assert "Nothing is playing" in msg
+        msg = interaction.followup.send.call_args.args[0]
+        assert "Couldn’t seek" in msg
 
     @pytest.mark.asyncio
     async def test_seek_success_message(self):
@@ -817,8 +832,48 @@ class TestSeekZeroAndOutcomes:
         container.playback_service.seek_playback = AsyncMock(return_value=True)
         cog = _make_cog(container)
         await cog.seek.callback(cog, interaction, timestamp="1:30")
-        msg = interaction.response.send_message.call_args.args[0]
+        msg = interaction.followup.send.call_args.args[0]
         assert "Seeked to" in msg
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("value", "offset", "target", "display"),
+        [
+            ("+10m", 600, 795, "13:15"),
+            ("+10:00", 600, 795, "13:15"),
+            ("-10m", -600, 0, "0:00"),
+            ("-10:00", -600, 120, "2:00"),
+        ],
+    )
+    async def test_signed_offset_confirms_actual_position(self, value, offset, target, display):
+        _, interaction = _interaction_in_voice()
+        cog = _make_cog()
+        service = cog.container.playback_service
+        service.seek_relative.return_value = target
+        await cog.seek.callback(cog, interaction, timestamp=value)
+        interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+        service.seek_relative.assert_awaited_once_with(42, offset)
+        service.seek_playback.assert_not_awaited()
+        interaction.followup.send.assert_awaited_once_with(
+            f"Seeked to **{display}**.", ephemeral=True
+        )
+
+    @pytest.mark.asyncio
+    async def test_unavailable_relative_seek_does_not_claim_success(self):
+        _, interaction = _interaction_in_voice()
+        cog = _make_cog()
+        await cog.seek.callback(cog, interaction, timestamp="-10m")
+        assert "Couldn’t seek" in interaction.followup.send.call_args.args[0]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("timestamp", ["++10", "+1:-10", "-10m30", "+0s", "86401", "-25h"])
+    async def test_invalid_seek_does_not_restart_playback(self, timestamp):
+        _, interaction = _interaction_in_voice()
+        cog = _make_cog()
+        await cog.seek.callback(cog, interaction, timestamp=timestamp)
+        cog.container.playback_service.seek_relative.assert_not_awaited()
+        cog.container.playback_service.seek_playback.assert_not_awaited()
+        interaction.response.send_message.assert_awaited_once()
 
 
 class TestSimpleCommandSuccessMessages:
@@ -865,6 +920,21 @@ class TestSimpleCommandSuccessMessages:
 
 
 class TestPlayCommandTimestamp:
+    @pytest.mark.asyncio
+    async def test_play_from_other_room_cannot_move_bot_or_enqueue(self):
+        member = make_member()
+        member.voice = make_voice_state(channel=make_voice_channel(10, members=[member]))
+        interaction = make_interaction(
+            user=member, guild_id=42, bot_voice_channel_id=20, response_done=True
+        )
+        cog = _make_cog()
+
+        await cog.play.callback(cog, interaction, query="a song")
+
+        assert "Join my voice channel" in interaction.followup.send.call_args.args[0]
+        cog.container.audio_resolver.resolve.assert_not_awaited()
+        assert cog.container.voice_adapter.ensure_connected_calls == []
+
     @pytest.mark.asyncio
     async def test_invalid_timestamp_rejects(self):
         member, interaction = _interaction_in_voice()
@@ -983,7 +1053,7 @@ class TestPlayTrack:
     async def test_no_guild_returns(self):
         cog = _make_cog()
         i = make_interaction(has_guild=False)
-        await cog._play_track(i, "song")
+        await cog._play_track(i, "song", channel_id=123)
         cog.container.queue_service.enqueue.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -992,7 +1062,7 @@ class TestPlayTrack:
         container = _container()
         container.audio_resolver.resolve = AsyncMock(return_value=None)
         cog = _make_cog(container)
-        await cog._play_track(interaction, "missing")
+        await cog._play_track(interaction, "missing", channel_id=member.voice.channel.id)
         msg = interaction.followup.send.call_args.args[0]
         assert "Couldn't find" in msg
 
@@ -1003,7 +1073,7 @@ class TestPlayTrack:
         container.audio_resolver.resolve = AsyncMock(return_value=_track("long"))
         cog = _make_cog(container)
         cog._start_long_track_vote = AsyncMock(return_value=True)
-        await cog._play_track(interaction, "any")
+        await cog._play_track(interaction, "any", channel_id=member.voice.channel.id)
         # Should have stopped before enqueue
         container.queue_service.enqueue.assert_not_awaited()
 
@@ -1017,7 +1087,7 @@ class TestPlayTrack:
         )
         cog = _make_cog(container)
         cog._start_long_track_vote = AsyncMock(return_value=False)
-        await cog._play_track(interaction, "any")
+        await cog._play_track(interaction, "any", channel_id=member.voice.channel.id)
         msg = interaction.followup.send.call_args.args[0]
         assert msg == "queue is full"
 
@@ -1034,7 +1104,7 @@ class TestPlayTrack:
         cog._start_long_track_vote = AsyncMock(return_value=False)
         cog._send_now_playing = AsyncMock()
         cog._send_queued = AsyncMock()
-        await cog._play_track(interaction, "any")
+        await cog._play_track(interaction, "any", channel_id=member.voice.channel.id)
         container.playback_service.start_playback.assert_awaited_once()
         cog._send_now_playing.assert_awaited_once()
         cog._send_queued.assert_not_awaited()
@@ -1052,7 +1122,7 @@ class TestPlayTrack:
         cog._start_long_track_vote = AsyncMock(return_value=False)
         cog._send_now_playing = AsyncMock()
         cog._send_queued = AsyncMock()
-        await cog._play_track(interaction, "any")
+        await cog._play_track(interaction, "any", channel_id=member.voice.channel.id)
         cog._send_queued.assert_awaited_once()
         cog._send_now_playing.assert_not_awaited()
 
@@ -1063,7 +1133,7 @@ class TestPlayTrack:
         container.audio_resolver.resolve = AsyncMock(side_effect=RuntimeError("boom"))
         cog = _make_cog(container)
         cog.logger = MagicMock()
-        await cog._play_track(interaction, "any")
+        await cog._play_track(interaction, "any", channel_id=member.voice.channel.id)
         msg = interaction.followup.send.call_args.args[0]
         assert "Command failed" in msg
 
@@ -1196,55 +1266,87 @@ class TestHandlePlaylist:
         )
         cog = _make_cog(container)
         await cog._handle_playlist(interaction, "https://yt/pl")
+        container.audio_resolver.preview_playlist.assert_awaited_once_with(
+            "https://yt/pl", start=1, count=10
+        )
         msg = interaction.followup.send.call_args.args[0]
         assert "empty" in msg.lower()
 
-    @pytest.mark.asyncio
-    async def test_auto_enqueue_route_when_count_specified(self):
-        from discord_music_player.domain.music.entities import (
-            PlaylistEntry,
-            PlaylistPreview,
-        )
+    @pytest.mark.parametrize(
+        ("options", "button", "first", "size", "shuffled"),
+        [
+            ({}, "Add All", 1, 10, False),
+            ({}, "Shuffle All", 1, 10, True),
+            ({"start": 11}, None, 11, 10, False),
+            ({"shuffle": True}, None, 1, 10, True),
+            ({"start": 17, "count": 25}, None, 17, 25, False),
+            ({"count": 50}, None, 1, 50, False),
+        ],
+    )
+    async def test_play_imports_only_requested_page(
+        self, options, button, first, size, shuffled, monkeypatch
+    ):
+        from discord_music_player.domain.music.entities import PlaylistEntry, PlaylistPreview
 
-        member, interaction = _interaction_in_voice()
+        _, interaction = _interaction_in_voice()
+        interaction.response.edit_message = AsyncMock()
         container = _container()
-        container.audio_resolver.preview_playlist = AsyncMock(
-            return_value=PlaylistPreview(
-                entries=[PlaylistEntry(title=f"E{i}", url=f"https://yt/e{i}") for i in range(5)],
-                title="My Playlist",
-            )
+        resolver = container.audio_resolver
+        resolver.is_url.return_value = True
+        resolver.is_playlist.return_value = True
+        entries = [
+            PlaylistEntry(title=f"Track {i}", url=f"https://yt/{i}")
+            for i in range(first, first + 120)
+        ]
+        resolver.preview_playlist = AsyncMock(return_value=PlaylistPreview(entries=entries))
+        resolver.resolve_many = AsyncMock(
+            side_effect=lambda urls: [_track(url.rsplit("/", 1)[-1]) for url in urls]
+        )
+        monkeypatch.setattr(
+            "discord_music_player.utils.playlist_select.random.shuffle", list.reverse
         )
         cog = _make_cog(container)
-        cog._auto_enqueue_youtube_playlist = AsyncMock()
-        await cog._handle_playlist(interaction, "https://yt/pl", count=3)
-        cog._auto_enqueue_youtube_playlist.assert_awaited_once()
+        url = "https://www.youtube.com/playlist?list=PLexample"
+        await cog.play.callback(cog, interaction, query=url, **options)
+        resolver.preview_playlist.assert_awaited_once_with(url, start=first, count=size)
+
+        if button:
+            resolver.resolve_many.assert_not_awaited()
+            preview = interaction.followup.send.await_args.kwargs
+            rows = [line for field in preview["embed"].fields for line in field.value.splitlines()]
+            assert len(rows) == size
+            assert all(entry.title in row for entry, row in zip(entries[:size], rows, strict=True))
+            control = next(
+                item
+                for item in preview["view"].children
+                if isinstance(item, discord.ui.Button) and item.label == button
+            )
+            await control.callback(interaction)
+
+        selected = entries[:size]
+        if shuffled:
+            selected.reverse()
+        resolver.resolve_many.assert_awaited_once_with([entry.url for entry in selected])
+        tracks = container.queue_service.enqueue_batch.await_args.kwargs["tracks"]
+        assert [track.webpage_url for track in tracks] == [entry.url for entry in selected]
 
 
 class TestAutoEnqueueYouTubePlaylist:
     @pytest.mark.asyncio
     async def test_empty_selection_warns_about_start_offset(self):
-        from discord_music_player.domain.music.entities import (
-            PlaylistEntry,
-            PlaylistPreview,
-        )
+        from discord_music_player.domain.music.entities import PlaylistPreview
 
         member, interaction = _interaction_in_voice()
         container = _container()
         cog = _make_cog(container)
-        # Use a real-ish preview but force start past the end
-        preview = PlaylistPreview(
-            entries=[PlaylistEntry(title="E", url="https://yt/e")],
-            title="Pl",
+        container.audio_resolver.preview_playlist = AsyncMock(
+            return_value=PlaylistPreview(entries=[])
         )
-        await cog._auto_enqueue_youtube_playlist(
-            interaction, preview=preview, count=None, start=999, shuffle=False
+        await cog._handle_playlist(interaction, "https://yt/pl", start=999)
+        container.audio_resolver.preview_playlist.assert_awaited_once_with(
+            "https://yt/pl", start=999, count=10
         )
-        # Either a response or ephemeral via guard — find the call
-        if interaction.response.send_message.called:
-            sent = interaction.response.send_message.call_args.args[0]
-        else:
-            sent = interaction.followup.send.call_args.args[0]
-        assert "past the end" in sent
+        assert "position 999" in interaction.followup.send.call_args.args[0]
 
     @pytest.mark.asyncio
     async def test_success_routes_to_finalize_playlist_import(self):
@@ -1296,7 +1398,7 @@ class TestFinalizePlaylistImport:
         container = _container()
         container.audio_resolver.resolve_many = AsyncMock(return_value=tracks)
         cog = _make_cog(container)
-        cog.enqueue_and_start = AsyncMock(return_value=MagicMock(enqueued=0))
+        cog.enqueue_and_start = AsyncMock(return_value=BatchEnqueueResult())
         await cog._finalize_playlist_import(
             interaction,
             resolver_queries=["https://yt/a", "https://yt/b"],
@@ -1307,23 +1409,39 @@ class TestFinalizePlaylistImport:
         assert interaction.followup.send.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_partial_enqueue_shows_save_prompt(self):
+    async def test_saved_import_contains_only_tracks_accepted_by_queue(
+        self, session_repository, saved_queue_repository
+    ):
+        from discord_music_player.application.services.queue_service import QueueApplicationService
+
         member, interaction = _interaction_in_voice()
-        tracks = [_track("a"), _track("b"), _track("c")]
-        container = _container()
+        member.display_name = "Listener"
+        tracks = [_track("a"), _track("a"), _track("c")]
+        container = _container(
+            queue_service=QueueApplicationService(session_repository=session_repository),
+            session_repository=session_repository,
+            saved_queue_repository=saved_queue_repository,
+        )
         container.audio_resolver.resolve_many = AsyncMock(return_value=tracks)
+        interaction.followup.send = AsyncMock(return_value=AsyncMock())
+        interaction.response.send_modal = AsyncMock()
         cog = _make_cog(container)
-        cog.enqueue_and_start = AsyncMock(return_value=MagicMock(enqueued=2))
-        sent = MagicMock()
-        interaction.followup.send = AsyncMock(return_value=sent)
         await cog._finalize_playlist_import(
             interaction,
-            resolver_queries=["https://yt/a", "https://yt/b", "https://yt/c"],
+            resolver_queries=[track.webpage_url for track in tracks],
             source_label="Test",
             suggested_name="test-pl",
         )
-        # Two followups: confirmation + save prompt
-        assert interaction.followup.send.await_count == 2
+        assert "2/3" in interaction.followup.send.await_args_list[0].args[0]
+        view = interaction.followup.send.await_args.kwargs["view"]
+        await view.save_button.callback(interaction)
+        modal = interaction.response.send_modal.await_args.args[0]
+        modal.name_input._refresh_state(interaction, {"value": "test-pl"})
+        await modal.on_submit(interaction)
+
+        saved = await saved_queue_repository.get(interaction.guild.id, "test-pl")
+        assert saved is not None
+        assert [track.id.value for track in saved.to_tracks()] == ["a", "c"]
 
 
 # =============================================================================

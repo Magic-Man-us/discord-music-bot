@@ -209,6 +209,26 @@ class TestSessionRepository:
     """Tests for SQLiteSessionRepository."""
 
     @pytest.mark.asyncio
+    async def test_paused_position_survives_reload(
+        self, session_repository, sample_session, monkeypatch
+    ):
+        from datetime import timedelta
+
+        from discord_music_player.domain.music import entities
+        from discord_music_player.domain.music.enums import PlaybackState
+
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        monkeypatch.setattr(entities, "utcnow", lambda: now)
+        sample_session.state = PlaybackState.PLAYING
+        sample_session.set_playback_position(42)
+        sample_session.pause()
+        await session_repository.save(sample_session)
+        now += timedelta(hours=2)
+        stored = await session_repository.get(sample_session.guild_id)
+        assert stored.elapsed_seconds == 42
+        assert stored.is_paused
+
+    @pytest.mark.asyncio
     async def test_save_and_get_session(self, session_repository, sample_session):
         """Test saving and retrieving a session."""
         await session_repository.save(sample_session)

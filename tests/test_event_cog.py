@@ -453,44 +453,15 @@ class TestMemberEvents:
     """Tests for member event handlers."""
 
     @pytest.mark.asyncio
-    async def test_on_member_join_logs_member(self, event_cog, mock_member, caplog):
-        """Should log member join."""
-        mock_member.guild.system_channel = None
+    async def test_member_join_logs_without_sending_a_message(self, event_cog, mock_member, caplog):
+        channel = AsyncMock()
+        mock_member.guild.system_channel = channel
 
         with caplog.at_level(logging.INFO):
             await event_cog.on_member_join(mock_member)
 
+        channel.send.assert_not_called()
         assert any("Member joined" in record.message for record in caplog.records)
-
-    @pytest.mark.asyncio
-    async def test_on_member_join_sends_welcome(self, event_cog, mock_member):
-        """Should send welcome message to system channel."""
-        mock_channel = AsyncMock()
-        mock_member.guild.system_channel = mock_channel
-
-        await event_cog.on_member_join(mock_member)
-
-        mock_channel.send.assert_called_once()
-        args = mock_channel.send.call_args[0][0]
-        assert mock_member.mention in args
-
-    @pytest.mark.asyncio
-    async def test_on_member_join_handles_no_system_channel(self, event_cog, mock_member):
-        """Should handle missing system channel."""
-        mock_member.guild.system_channel = None
-
-        # Should not raise
-        await event_cog.on_member_join(mock_member)
-
-    @pytest.mark.asyncio
-    async def test_on_member_join_handles_send_error(self, event_cog, mock_member):
-        """Should handle HTTP exception when sending welcome."""
-        mock_channel = AsyncMock()
-        mock_channel.send.side_effect = discord.HTTPException(MagicMock(), "Failed")
-        mock_member.guild.system_channel = mock_channel
-
-        # Should not raise
-        await event_cog.on_member_join(mock_member)
 
     @pytest.mark.asyncio
     async def test_on_member_remove_logs_member(self, event_cog, mock_member, caplog):
@@ -688,7 +659,7 @@ class TestVoiceStateUpdate:
         with patch("asyncio.sleep", new_callable=AsyncMock):
             await event_cog._empty_channel_disconnect(mock_guild, 30)
 
-        mock_container.playback_service.cleanup_guild.assert_called_once_with(mock_guild.id)
+        mock_container.playback_service.cleanup_guild.assert_called_once_with(mock_guild.id, only_if_idle=False)
 
     @pytest.mark.asyncio
     async def test_empty_channel_disconnect_cancels_if_rejoined(
@@ -712,6 +683,18 @@ class TestVoiceStateUpdate:
         # playback_service.cleanup_guild should not be called
         if hasattr(event_cog.container, "playback_service"):
             event_cog.container.playback_service.cleanup_guild.assert_not_called()
+
+    async def test_idle_timer_preserves_messages_when_new_tracks_arrive(
+        self, event_cog, mock_guild, mock_container
+    ):
+        event_cog.bot.get_guild.return_value = mock_guild
+        mock_container.playback_service.cleanup_guild = AsyncMock(return_value=False)
+        mock_container.message_state_manager.reset = AsyncMock()
+        await event_cog._idle_disconnect(mock_guild.id, 0)
+        mock_container.playback_service.cleanup_guild.assert_awaited_once_with(
+            mock_guild.id, only_if_idle=True
+        )
+        mock_container.message_state_manager.reset.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_disconnect_and_cleanup_handles_exception(
@@ -751,7 +734,7 @@ class TestFollowModeStop:
 
         await event_cog._on_follow_mode_stopped(FollowModeStopped(guild_id=mock_guild.id))
 
-        mock_container.playback_service.cleanup_guild.assert_awaited_once_with(mock_guild.id)
+        mock_container.playback_service.cleanup_guild.assert_awaited_once_with(mock_guild.id, only_if_idle=False)
         mock_container.message_state_manager.reset.assert_awaited_once_with(mock_guild.id)
 
     @pytest.mark.asyncio

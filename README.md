@@ -145,20 +145,39 @@ All settings use Pydantic nested delimiter format (`SECTION__KEY=value`).
 
 ### Music
 
+Anyone in the server can use `/queue view`, `/nowplaying`, `/history recent`, and `/history user` from text chat, even without joining voice. To control playback or change the queue, join the bot’s voice channel. When the bot is disconnected, `/play` can start playback in your channel.
+
+On a graceful restart, the bot saves the track position, queue, voice channel, and paused state. It waits for a listener in the saved channel and retries if reconnecting fails. A paused track stays paused until someone uses `/resume`. Older sessions without a saved channel require manual playback.
+
 | Command | Description |
 |---------|-------------|
-| `/play <query>` | Play a song by URL or search query |
+| `/play <query> [count] [start] [shuffle] [when]` | Play a single song or stream. For a playlist or YouTube mix, preview up to 10 tracks. Specify `count:25` to import 25 (maximum 50). `when:next` queues a single track right after the current one. |
+| `/seek <timestamp>` | Jump to a position (`0` to restart, `90`, `1:30`, `1:30:00`) or move relative to the current position (`+10:00` or `+10m` forward, `-10:00` or `-10m` back). |
 | `/skip` | Vote to skip (or force skip with admin) |
 | `/stop` | Stop playback and clear the queue |
 | `/pause` | Pause the current track |
 | `/resume` | Resume paused playback |
-| `/queue [page]` | Show the current queue |
-| `/current` | Show the currently playing track |
-| `/shuffle` | Shuffle the queue |
+| `/playlist load <name> [count] [start] [shuffle]` | Load 10 saved tracks by default, up to 50 per request. Use `start:11` to continue after the first 10. |
+| `/nowplaying` | Show the currently playing track |
+| `/queue view [page]` | Show the current queue |
+| `/queue shuffle` | Shuffle the queue |
+| `/queue move <from> <to>` | Move a track to another position |
 | `/loop` | Toggle loop mode (off / track / queue) |
-| `/remove <pos>` | Remove a track by position |
-| `/clear` | Clear the entire queue |
-| `/radio` | Toggle AI radio - auto-queue similar songs |
+| `/queue remove <pos>` | Remove a track by position |
+| `/queue clear` | Clear the entire queue |
+| `/queue requeue [limit]` | Re-queue the server's play history, shuffled |
+| `/queue requeue-user <user> [limit]` | Re-queue one user's play history, shuffled |
+| `/history recent` | Show recently played tracks |
+| `/history user <user> [page]` | Show tracks played by a user |
+| `/radio start [query] [count]` | AI radio - auto-queue similar songs |
+| `/radio stop` | Turn AI radio off |
+| `/radio auto <enabled>` | Auto-DJ - start radio when the queue empties |
+| `/follow start [count]` | Mirror your live Spotify/Apple Music activity into the queue |
+| `/follow stop` | Stop mirroring |
+| `/stats server` | Server music statistics |
+| `/stats me` | Your personal music stats |
+| `/stats top [category] [period]` | Leaderboards |
+| `/stats activity [period]` | Listening activity over time |
 | `/leave` | Disconnect from voice |
 
 ### Admin (Owner Only)
@@ -179,8 +198,9 @@ All settings use Pydantic nested delimiter format (`SECTION__KEY=value`).
 |---------|-------------|
 | `/ping` | Check bot latency |
 | `/uptime` | Show bot uptime |
-| `/stats` | Show bot statistics |
-| `/played` | Show recently played tracks |
+| `/info server` | Show server information |
+| `/info user [user]` | Show user information |
+| `/info avatar [user]` | Show a user's avatar |
 
 ## Running in Production
 

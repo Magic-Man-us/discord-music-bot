@@ -1,7 +1,7 @@
-"""Live music-activity mirror for /playmine.
+"""Live music-activity mirror for /follow start.
 
 A guild follows exactly one user at a time. The song they are listening to
-when they invoke /playmine plays immediately — and because they may be deep
+when they invoke /follow start plays immediately — and because they may be deep
 into that track, the bot lags behind, which is the *buffer* this mode relies
 on. Every subsequent track they broadcast is appended to the queue behind a
 dwell gate: it is only queued once it has stayed their current song for
@@ -165,7 +165,7 @@ class FollowMode:
     ) -> bool:
         """Play the song the user is on right now, immediately and ungated.
 
-        This is the deliberate /playmine starting point, so it bypasses the
+        This is the deliberate /follow start starting point, so it bypasses the
         dwell gate. Returns ``True`` if it was queued/started.
         """
         state = self._states.get(guild_id)

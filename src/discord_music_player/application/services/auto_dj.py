@@ -20,7 +20,6 @@ from ...utils.logging import get_logger
 from .radio_models import RadioEnabled
 
 if TYPE_CHECKING:
-    from ...domain.music.entities import Track
     from ...domain.music.repository import SessionRepository, TrackHistoryRepository
     from ..interfaces.ai_client import AIClient
     from .playback_service import PlaybackApplicationService
@@ -151,12 +150,7 @@ class AutoDJ:
             logger.debug("Auto-DJ: no history to seed from in guild %s", guild_id)
             return
 
-        # Use the last track's requester info, or None for Auto-DJ
-        # (DiscordSnowflake has gt=0, so 0 is not a valid sentinel —
-        # propagate None all the way to Track.requested_by_id instead).
         last_track = recent[0]
-        user_id = last_track.requested_by_id
-        user_name = last_track.requested_by_name or "Auto-DJ"
 
         logger.info(
             "Auto-DJ activating in guild %s (seed='%s')",
@@ -164,18 +158,10 @@ class AutoDJ:
             last_track.title,
         )
 
-        injected_seed = session.current_track is None
         try:
-            if injected_seed:
-                session.set_current_track(last_track)
-                await self._session_repo.save(session)
-
-            result = await self._radio_service.toggle_radio(
-                guild_id=guild_id,
-                user_id=user_id,
-                user_name=user_name,
-            )
-
+            result = await self._radio_service.enable_if_idle(guild_id, last_track)
+            if result is None:
+                return
             if isinstance(result, RadioEnabled) and result.tracks_added > 0:
                 logger.info(
                     "Auto-DJ enabled in guild %s: %d tracks queued", guild_id, result.tracks_added
@@ -187,14 +173,3 @@ class AutoDJ:
                 )
         except Exception:
             logger.exception("Auto-DJ failed for guild %s", guild_id)
-        finally:
-            if injected_seed:
-                await self._clear_injected_seed(guild_id, last_track)
-
-    async def _clear_injected_seed(self, guild_id: DiscordSnowflake, seed: Track) -> None:
-        """Remove the temporary seed track only if it's still the current track."""
-        session = await self._session_repo.get(guild_id)
-        if session is not None and session.current_track is not None:
-            if session.current_track.id == seed.id:
-                session.set_current_track(None)
-                await self._session_repo.save(session)

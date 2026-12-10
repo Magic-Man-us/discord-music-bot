@@ -7,12 +7,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
-
-from discord_music_player.application.services.queue_models import QueueSnapshot
-from discord_music_player.domain.music.entities import Track
-from discord_music_player.domain.music.wrappers import TrackId
-from discord_music_player.infrastructure.discord.cogs.now_playing_cog import NowPlayingCog
-
 from conftest import (  # noqa: E402  -- pytest adds tests/ to sys.path
     FakeContainer,
     FakeVoiceWarmupTracker,
@@ -21,6 +15,11 @@ from conftest import (  # noqa: E402  -- pytest adds tests/ to sys.path
     make_voice_channel,
     make_voice_state,
 )
+
+from discord_music_player.application.services.queue_models import QueueSnapshot
+from discord_music_player.domain.music.entities import Track
+from discord_music_player.domain.music.wrappers import TrackId
+from discord_music_player.infrastructure.discord.cogs.now_playing_cog import NowPlayingCog
 
 
 def _track(track_id: str = "abc", **overrides) -> Track:
@@ -74,15 +73,15 @@ def _make_cog(container) -> NowPlayingCog:
 
 class TestCurrent:
     @pytest.mark.asyncio
-    async def test_returns_silently_when_voice_guard_fails(self):
+    async def test_available_outside_voice(self):
         # User not in voice
         interaction = make_interaction(user=make_member(voice=None), guild_id=42)
-        cog = _make_cog(_container())
+        snapshot = QueueSnapshot(current_track=None, tracks=[], total_tracks=0, total_duration=None)
+        cog = _make_cog(_container(queue_snapshot=snapshot))
 
         await cog.current.callback(cog, interaction)
 
-        # Voice guard sent its own ephemeral; queue_service should never be hit
-        cog.container.queue_service.get_queue.assert_not_awaited()
+        cog.container.queue_service.get_queue.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_replies_nothing_playing_when_no_current_track(self):
@@ -140,13 +139,13 @@ class TestCurrent:
 
 class TestPlayed:
     @pytest.mark.asyncio
-    async def test_returns_silently_when_voice_guard_fails(self):
+    async def test_available_outside_voice(self):
         interaction = make_interaction(user=make_member(voice=None), guild_id=42)
         cog = _make_cog(_container(recent_tracks=[_track("a")]))
 
         await cog.played.callback(cog, interaction)
 
-        cog.container.history_repository.get_recent.assert_not_awaited()
+        cog.container.history_repository.get_recent.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_returns_silently_when_no_guild(self):
@@ -186,14 +185,14 @@ class TestPlayed:
 
 class TestUserHistory:
     @pytest.mark.asyncio
-    async def test_returns_silently_when_voice_guard_fails(self):
+    async def test_available_outside_voice(self):
         interaction = make_interaction(user=make_member(voice=None), guild_id=42)
         target = make_member(member_id=999)
         cog = _make_cog(_container(recent_by_user=[]))
 
         await cog.user_history.callback(cog, interaction, user=target, page=1)
 
-        cog.container.history_repository.get_recent_by_user.assert_not_awaited()
+        cog.container.history_repository.get_recent_by_user.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_returns_silently_when_no_guild(self):

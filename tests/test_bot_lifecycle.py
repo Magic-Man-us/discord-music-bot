@@ -1,72 +1,5 @@
 from __future__ import annotations
 
-"""
-Unit Tests for Bot Lifecycle
-
-Comprehensive tests for src/infrastructure/discord/bot.py covering all bot lifecycle
-aspects with 40 test cases across 9 test classes.
-
-Test Coverage:
-
-1. TestBotInitialization (6 tests):
-   - Verifies correct Discord intents configuration
-   - Command prefix setup from settings
-   - Help command disabled
-   - Container and settings storage
-   - Shutdown event creation
-   - Container.set_bot() called
-
-2. TestSetupHook (10 tests):
-   - Container initialization during setup
-   - Stale session reset
-   - Cog loading
-   - Global slash command error handler setup
-   - Cleanup job start
-   - Command sync when enabled/disabled
-   - Error handling for container init, cleanup start, and sync failures
-
-3. TestResetStaleSessions (4 tests):
-   - Handling empty session lists
-   - Resetting sessions with current tracks to IDLE
-   - Skipping already idle sessions
-   - Error handling during reset
-
-4. TestLoadCogs (2 tests):
-   - Loading all 5 cogs (music, admin, health, info, event)
-   - Continuing on individual cog load failures
-
-5. TestSyncCommands (4 tests):
-   - Global command sync
-   - Test guild sync
-   - Guild sync error handling
-   - Global sync error handling
-
-6. TestAppCommandErrorHandler (4 tests):
-   - Sending ephemeral error responses
-   - Using followup when already responded
-   - Extracting original errors from wrappers
-   - Handling send failures gracefully
-
-7. TestOnReady (1 test):
-   - Setting bot presence to "Listening to /play"
-
-8. TestBotClose (7 tests):
-   - Stopping cleanup job
-   - Disconnecting all voice clients
-   - Voice disconnect error handling
-   - Container shutdown
-   - Container shutdown error handling
-   - Cleanup job stop error handling
-   - Shutdown event set
-
-9. TestCreateBot (2 tests):
-   - Factory function returns MusicBot instance
-   - Arguments passed correctly
-
-All tests use proper async/await patterns, mock Discord dependencies,
-and follow the project's testing conventions.
-"""
-
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
@@ -342,94 +275,6 @@ class TestSetupHook:
 
 # =============================================================================
 # Stale Session Reset Tests
-# =============================================================================
-
-
-class TestResumeSessions:
-    """Tests for MusicBot._resume_sessions method."""
-
-    @pytest.mark.asyncio
-    async def test_resume_sessions_no_sessions(self, mock_container, mock_settings):
-        """Should handle no active sessions gracefully."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        mock_container.session_repository.get_all_active.return_value = []
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-
-        await bot._resume_sessions()
-
-        mock_container.session_repository.get_all_active.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_resume_sessions_resets_when_guild_not_found(
-        self, mock_container, mock_settings
-    ):
-        """Should reset sessions when guild is not found."""
-        from discord_music_player.domain.music.entities import (
-            GuildPlaybackSession,
-            Track,
-        )
-        from discord_music_player.domain.music.enums import PlaybackState
-        from discord_music_player.domain.music.wrappers import TrackId
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        # Create session with current track
-        session = GuildPlaybackSession(guild_id=123456)
-        session.current_track = Track(
-            id=TrackId(value="test"),
-            title="Test Track",
-            webpage_url="https://youtube.com/watch?v=test",
-        )
-        session.state = PlaybackState.PLAYING
-
-        mock_container.session_repository.get_all_active.return_value = [session]
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        # Bot has no guilds by default, so guild lookup will fail
-
-        await bot._resume_sessions()
-
-        # Session should be reset when guild not found
-        assert session.state == PlaybackState.IDLE
-        assert session.current_track is None
-        mock_container.session_repository.save.assert_called_once_with(session)
-
-    @pytest.mark.asyncio
-    async def test_resume_sessions_skips_idle_sessions(
-        self, mock_container, mock_settings
-    ):
-        """Should skip sessions that are already idle with no tracks."""
-        from discord_music_player.domain.music.entities import GuildPlaybackSession
-        from discord_music_player.domain.music.enums import PlaybackState
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        session = GuildPlaybackSession(guild_id=123456)
-        session.state = PlaybackState.IDLE
-        session.current_track = None
-
-        mock_container.session_repository.get_all_active.return_value = [session]
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-
-        await bot._resume_sessions()
-
-        # Should skip idle sessions with no tracks
-        mock_container.session_repository.save.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_resume_sessions_handles_error(self, mock_container, mock_settings):
-        """Should handle errors during session resume gracefully."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        mock_container.session_repository.get_all_active.side_effect = Exception(
-            "DB error"
-        )
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-
-        # Should not raise
-        await bot._resume_sessions()
-
-
-# =============================================================================
-# Cog Loading Tests
 # =============================================================================
 
 
@@ -1014,510 +859,207 @@ class TestFindTextChannel:
         assert result is None
 
 
-class TestFindResumableVoiceChannel:
-    """Tests for MusicBot._find_resumable_voice_channel static method."""
-
-    def test_finds_channel_with_non_bot_member(self, mock_container, mock_settings):
-        """Should return first voice channel with a human member."""
+class TestPlaybackRecovery:
+    @pytest.fixture
+    def bot(self, mock_container, mock_settings):
         from discord_music_player.infrastructure.discord.bot import MusicBot
 
-        vc_bots_only = _make_voice_channel([True, True])
-        vc_with_human = _make_voice_channel([True, False])
-        guild = _make_guild_mock(voice_channels=[vc_bots_only, vc_with_human])
+        mock_container.playback_service.recover_playback = AsyncMock(return_value=True)
+        mock_container.playback_service.checkpoint_playback = AsyncMock(return_value=True)
+        return MusicBot(mock_container, mock_settings)
 
-        result = MusicBot._find_resumable_voice_channel(guild)
-        assert result is vc_with_human
-
-    def test_returns_none_when_all_bots(self, mock_container, mock_settings):
-        """Should return None when all voice channel members are bots."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        vc = _make_voice_channel([True, True])
-        guild = _make_guild_mock(voice_channels=[vc])
-
-        result = MusicBot._find_resumable_voice_channel(guild)
-        assert result is None
-
-    def test_returns_none_when_no_voice_channels(self, mock_container, mock_settings):
-        """Should return None when guild has no voice channels."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        guild = _make_guild_mock(voice_channels=[])
-
-        result = MusicBot._find_resumable_voice_channel(guild)
-        assert result is None
-
-    def test_returns_none_when_channels_empty(self, mock_container, mock_settings):
-        """Should return None when voice channels have no members."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        vc = _make_voice_channel([])
-        guild = _make_guild_mock(voice_channels=[vc])
-
-        result = MusicBot._find_resumable_voice_channel(guild)
-        assert result is None
-
-
-class TestResetSession:
-    """Tests for MusicBot._reset_session method."""
-
-    @pytest.mark.asyncio
-    async def test_resets_state_to_idle(self, mock_container, mock_settings):
-        """Should set session state to IDLE and clear current track."""
-        from discord_music_player.domain.music.enums import PlaybackState
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        session = _make_session(state="playing", with_track=True)
-        repo = AsyncMock()
-
-        await bot._reset_session(session, repo)
-
-        assert session.state == PlaybackState.IDLE
-        assert session.current_track is None
-        repo.save.assert_called_once_with(session)
-
-    @pytest.mark.asyncio
-    async def test_saves_session_via_repository(self, mock_container, mock_settings):
-        """Should persist the reset session."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        session = _make_session(state="paused", with_track=False)
-        repo = AsyncMock()
-
-        await bot._reset_session(session, repo)
-
-        repo.save.assert_called_once_with(session)
-
-
-class TestTryResumeSession:
-    """Tests for MusicBot._try_resume_session method."""
-
-    @pytest.mark.asyncio
-    async def test_resets_message_state(self, mock_container, mock_settings):
-        """Should call message_state_manager.reset for the guild."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        mock_container.message_state_manager = MagicMock()
-        mock_container.message_state_manager.reset = AsyncMock()
-
-        session = _make_session(with_track=False)
+    def setup_session(self, bot, *, state="playing", listeners=True):
+        session = _make_session(state=state, queue_count=1)
+        session.playback_channel_id = 999
+        repo = bot.container.session_repository
+        repo.get_all_active.return_value = [session]
+        repo.get.return_value = session
+        target = _make_voice_channel([not listeners])
         guild = _make_guild_mock()
+        guild.unavailable = False
+        guild.get_channel.return_value = target
+        bot.get_guild = MagicMock(return_value=guild)
+        return session, target, guild
 
-        await bot._try_resume_session(session, guild)
+    @pytest.mark.parametrize("state", ["playing", "paused"])
+    async def test_recovers_in_original_channel_without_text_channel(self, bot, state):
+        session, _, guild = self.setup_session(bot, state=state)
+        await bot._resume_sessions()
+        guild.get_channel.assert_called_once_with(session.playback_channel_id)
+        bot.container.playback_service.recover_playback.assert_awaited_once_with(session)
+        bot.container.session_repository.save.assert_not_awaited()
 
-        mock_container.message_state_manager.reset.assert_called_once_with(
-            session.guild_id
-        )
-
-    @pytest.mark.asyncio
-    async def test_returns_false_when_no_tracks(self, mock_container, mock_settings):
-        """Should return False when session has no tracks."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        mock_container.message_state_manager = MagicMock()
-        mock_container.message_state_manager.reset = AsyncMock()
-
-        session = _make_session(with_track=False, queue_count=0)
-        guild = _make_guild_mock()
-
-        result = await bot._try_resume_session(session, guild)
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_returns_false_when_no_voice_channel(
-        self, mock_container, mock_settings
+    async def test_database_restart_retries_in_saved_room_and_stays_paused(
+        self, bot, tmp_path, monkeypatch
     ):
-        """Should return False when no voice channel has human members."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        mock_container.message_state_manager = MagicMock()
-        mock_container.message_state_manager.reset = AsyncMock()
-
-        session = _make_session(with_track=True)
-        guild = _make_guild_mock(voice_channels=[])
-
-        result = await bot._try_resume_session(session, guild)
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_returns_false_when_no_text_channel(
-        self, mock_container, mock_settings
-    ):
-        """Should return False when no suitable text channel found."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        mock_container.message_state_manager = MagicMock()
-        mock_container.message_state_manager.reset = AsyncMock()
-
-        session = _make_session(with_track=True)
-        vc = _make_voice_channel([False])
-        guild = _make_guild_mock(
-            voice_channels=[vc], text_channels=[], system_channel=None
+        from discord_music_player.application.interfaces.voice_adapter import VoiceAdapter
+        from discord_music_player.application.services.playback_service import (
+            PlaybackApplicationService,
+        )
+        from discord_music_player.infrastructure.persistence.database import Database
+        from discord_music_player.infrastructure.persistence.repositories.session_repository import (
+            SQLiteSessionRepository,
         )
 
-        result = await bot._try_resume_session(session, guild)
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_returns_false_when_voice_connect_fails(
-        self, mock_container, mock_settings
-    ):
-        """Should return False when voice adapter fails to connect."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        mock_container.message_state_manager = MagicMock()
-        mock_container.message_state_manager.reset = AsyncMock()
-        mock_container.voice_adapter = MagicMock()
-        mock_container.voice_adapter.ensure_connected = AsyncMock(return_value=False)
-
-        session = _make_session(with_track=True)
-        vc = _make_voice_channel([False])
-        tc = _make_text_channel()
-        guild = _make_guild_mock(
-            voice_channels=[vc],
-            text_channels=[tc],
-            system_channel=tc,
+        checkpoint = _make_session(state="paused", queue_count=1)
+        checkpoint.set_playback_position(600)
+        channel_id = 999
+        path = str(tmp_path / "restart.sqlite")
+        db = Database(path)
+        await db.initialize()
+        voice = MagicMock(spec=VoiceAdapter)
+        voice.is_playing.return_value = False
+        voice.is_paused.return_value = True
+        resolver = AsyncMock()
+        resolver.resolve.return_value = checkpoint.current_track.model_copy(
+            update={"stream_url": "https://example.com/fresh"}
         )
 
-        result = await bot._try_resume_session(session, guild)
-        assert result is False
+        def attach_service(database):
+            repo = SQLiteSessionRepository(database)
+            bot.container.session_repository = repo
+            bot.container.playback_service = PlaybackApplicationService(
+                session_repository=repo,
+                history_repository=AsyncMock(),
+                voice_adapter=voice,
+                audio_resolver=resolver,
+            )
+            return repo
 
-    @pytest.mark.asyncio
-    async def test_returns_true_on_successful_resume(
-        self, mock_container, mock_settings
-    ):
-        """Should return True when all steps succeed."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
+        try:
+            repo = attach_service(db)
+            await repo.save(checkpoint)
+            assert await bot.container.playback_service.checkpoint_playback(
+                checkpoint.guild_id, channel_id
+            )
+        finally:
+            await db.close()
 
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        mock_container.message_state_manager = MagicMock()
-        mock_container.message_state_manager.reset = AsyncMock()
-        mock_container.voice_adapter = MagicMock()
-        mock_container.voice_adapter.ensure_connected = AsyncMock(return_value=True)
-        mock_container.playback_service = MagicMock()
-        mock_container.playback_service.start_playback = AsyncMock(return_value=True)
+        db = Database(path)
+        await db.initialize()
+        try:
+            repo = attach_service(db)
+            rooms = {room_id: _make_voice_channel([False]) for room_id in (321, channel_id)}
+            guild = _make_guild_mock(voice_channels=list(rooms.values()))
+            guild.unavailable = False
+            guild.get_channel.side_effect = rooms.get
+            bot.get_guild = MagicMock(return_value=guild)
+            monkeypatch.setattr(
+                "discord_music_player.infrastructure.discord.bot._RECOVERY_INITIAL_DELAY", 0
+            )
+            voice.is_paused.return_value = False
+            voice.ensure_connected.side_effect = [False, True]
+            voice.get_current_channel_id.side_effect = [None, None, channel_id]
+            voice.play.return_value = voice.pause.return_value = True
 
-        session = _make_session(with_track=True)
-        vc = _make_voice_channel([False])
-        tc = _make_text_channel()
-        tc.send = AsyncMock(return_value=MagicMock())
-        guild = _make_guild_mock(
-            voice_channels=[vc],
-            text_channels=[tc],
-            system_channel=tc,
-        )
+            await asyncio.wait_for(bot._resume_sessions(), timeout=3)
 
-        result = await bot._try_resume_session(session, guild)
+            restored = await repo.get(checkpoint.guild_id)
+            assert restored.is_paused and restored.elapsed_seconds == 600
+            assert restored.current_track.webpage_url == checkpoint.current_track.webpage_url
+            assert [track.webpage_url for track in restored.queue] == [
+                track.webpage_url for track in checkpoint.queue
+            ]
+            assert [call.args for call in voice.ensure_connected.await_args_list] == [
+                (checkpoint.guild_id, channel_id),
+                (checkpoint.guild_id, channel_id),
+            ]
+            assert voice.play.await_args.kwargs["start_seconds"].value == 600
+            voice.pause.assert_awaited_once_with(checkpoint.guild_id)
+        finally:
+            await db.close()
 
-        assert result is True
-        mock_container.playback_service.start_playback.assert_awaited_once()
+    async def test_missing_original_channel_preserves_legacy_session(self, bot):
+        session, _, guild = self.setup_session(bot)
+        session.playback_channel_id = None
+        await bot._resume_sessions()
+        guild.get_channel.assert_not_called()
+        bot.container.playback_service.recover_playback.assert_not_awaited()
+        assert session.current_track and len(session.queue) == 1
 
-    @pytest.mark.asyncio
-    async def test_returns_false_on_exception(self, mock_container, mock_settings):
-        """Should return False and not raise when an exception occurs."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        mock_container.message_state_manager = MagicMock()
-        mock_container.message_state_manager.reset = AsyncMock(
-            side_effect=Exception("boom")
-        )
-
-        session = _make_session(with_track=True)
-        guild = _make_guild_mock()
-
-        result = await bot._try_resume_session(session, guild)
-        assert result is False
-
-
-def _make_mock_session(
-    guild_id: int = 123456,
-    current_track_title: str | None = "Test Track",
-    queue_titles: list[str] | None = None,
-    prepare_for_resume_return: int = 0,
-) -> MagicMock:
-    """Build a MagicMock session for restart-resume tests (avoids Pydantic __setattr__)."""
-    session = MagicMock()
-    session.guild_id = guild_id
-    session.prepare_for_resume = MagicMock(return_value=prepare_for_resume_return)
-
-    if current_track_title is not None:
-        track = MagicMock()
-        track.title = current_track_title
-        session.current_track = track
-    else:
+    async def test_queue_only_sessions_do_not_start_playback(self, bot):
+        session, _, _ = self.setup_session(bot)
         session.current_track = None
+        await bot._resume_sessions()
+        bot.container.playback_service.recover_playback.assert_not_awaited()
+        assert len(session.queue) == 1
 
-    if queue_titles:
-        session.queue = [MagicMock(title=t) for t in queue_titles]
-    else:
-        session.queue = []
-
-    return session
-
-
-class TestResumeSessionPlayback:
-    """Tests for MusicBot._resume_session_playback method."""
-
-    @pytest.mark.asyncio
-    async def test_calls_prepare_for_resume_and_saves(
-        self, mock_container, mock_settings
+    async def test_temporarily_missing_guild_and_empty_original_channel_are_retried(
+        self, bot, monkeypatch
     ):
-        """Should call prepare_for_resume on session and save it."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        mock_container.playback_service = MagicMock()
-        mock_container.playback_service.start_playback = AsyncMock(return_value=True)
-
-        session = _make_mock_session()
-        tc = _make_text_channel()
-        tc.send = AsyncMock(return_value=MagicMock())
-
-        await bot._resume_session_playback(session, tc)
-
-        session.prepare_for_resume.assert_called_once()
-        mock_container.session_repository.save.assert_called_once_with(session)
-
-    @pytest.mark.asyncio
-    async def test_starts_playback_with_saved_offset(
-        self, mock_container, mock_settings
-    ):
-        """Should start playback with the saved resume offset."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        mock_container.playback_service = MagicMock()
-        mock_container.playback_service.start_playback = AsyncMock(return_value=True)
-
-        session = _make_mock_session(prepare_for_resume_return=125)
-        tc = _make_text_channel()
-        tc.send = AsyncMock(return_value=MagicMock())
-
-        await bot._resume_session_playback(session, tc)
-
-        mock_container.playback_service.start_playback.assert_awaited_once()
-        call_args = mock_container.playback_service.start_playback.await_args
-        assert call_args.args == (session.guild_id,)
-        assert call_args.kwargs["start_seconds"].value == 125
-
-    @pytest.mark.asyncio
-    async def test_sends_message_with_track_title(self, mock_container, mock_settings):
-        """Should send a message containing the track title."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        mock_container.playback_service = MagicMock()
-        mock_container.playback_service.start_playback = AsyncMock(return_value=True)
-
-        session = _make_mock_session()
-        tc = _make_text_channel()
-        tc.send = AsyncMock(return_value=MagicMock())
-
-        await bot._resume_session_playback(session, tc)
-
-        tc.send.assert_called_once()
-        sent_text = tc.send.call_args.args[0]
-        assert "Test Track" in sent_text
-
-    @pytest.mark.asyncio
-    async def test_includes_timestamp_when_elapsed(self, mock_container, mock_settings):
-        """Should include timestamp label when elapsed seconds > 0."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        mock_container.playback_service = MagicMock()
-        mock_container.playback_service.start_playback = AsyncMock(return_value=True)
-
-        session = _make_mock_session(prepare_for_resume_return=125)
-        tc = _make_text_channel()
-        tc.send = AsyncMock(return_value=MagicMock())
-
-        await bot._resume_session_playback(session, tc)
-
-        sent_text = tc.send.call_args.args[0]
-        assert "2:05" in sent_text
-
-    @pytest.mark.asyncio
-    async def test_uses_queue_title_when_no_current_track(
-        self, mock_container, mock_settings
-    ):
-        """Should fall back to first queue track title when current_track is None."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        mock_container.playback_service = MagicMock()
-        mock_container.playback_service.start_playback = AsyncMock(return_value=True)
-
-        session = _make_mock_session(
-            current_track_title=None,
-            queue_titles=["Queue Track 0", "Queue Track 1"],
-        )
-        tc = _make_text_channel()
-        tc.send = AsyncMock(return_value=MagicMock())
-
-        await bot._resume_session_playback(session, tc)
-
-        sent_text = tc.send.call_args.args[0]
-        assert "Queue Track 0" in sent_text
-
-    @pytest.mark.asyncio
-    async def test_uses_unknown_when_no_tracks_at_all(
-        self, mock_container, mock_settings
-    ):
-        """Should use 'Unknown' when neither current_track nor queue has tracks."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        mock_container.playback_service = MagicMock()
-        mock_container.playback_service.start_playback = AsyncMock(return_value=True)
-
-        session = _make_mock_session(current_track_title=None, queue_titles=None)
-        tc = _make_text_channel()
-        tc.send = AsyncMock(return_value=MagicMock())
-
-        await bot._resume_session_playback(session, tc)
-
-        sent_text = tc.send.call_args.args[0]
-        assert "Unknown" in sent_text
-
-    @pytest.mark.asyncio
-    async def test_returns_false_when_auto_resume_fails(
-        self, mock_container, mock_settings
-    ):
-        """Should return False and avoid sending a channel message when playback fails."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        mock_container.playback_service = MagicMock()
-        mock_container.playback_service.start_playback = AsyncMock(return_value=False)
-
-        session = _make_mock_session()
-        tc = _make_text_channel()
-        tc.send = AsyncMock(return_value=MagicMock())
-
-        result = await bot._resume_session_playback(session, tc)
-
-        assert result is False
-        tc.send.assert_not_called()
-
-
-class TestResumeSessionsIntegration:
-    """Integration-level tests for _resume_sessions orchestration."""
-
-    @pytest.mark.asyncio
-    async def test_resumes_session_when_guild_found_and_resumable(
-        self, mock_container, mock_settings
-    ):
-        """Should call _try_resume_session when guild is found."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        session = _make_session(state="playing", with_track=True)
-        mock_container.session_repository.get_all_active.return_value = [session]
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-
-        guild = _make_guild_mock(guild_id=session.guild_id)
-
-        with patch.object(bot, "get_guild", return_value=guild):
-            with patch.object(
-                bot, "_try_resume_session", new_callable=AsyncMock, return_value=True
-            ) as mock_try:
-                await bot._resume_sessions()
-
-        mock_try.assert_called_once_with(session, guild)
-
-    @pytest.mark.asyncio
-    async def test_resets_when_try_resume_fails(self, mock_container, mock_settings):
-        """Should reset session when _try_resume_session returns False."""
-        from discord_music_player.domain.music.enums import PlaybackState
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        session = _make_session(state="playing", with_track=True)
-        mock_container.session_repository.get_all_active.return_value = [session]
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-
-        guild = _make_guild_mock(guild_id=session.guild_id)
-
-        with patch.object(bot, "get_guild", return_value=guild):
-            with patch.object(
-                bot, "_try_resume_session", new_callable=AsyncMock, return_value=False
-            ):
-                await bot._resume_sessions()
-
-        assert session.state == PlaybackState.IDLE
-        assert session.current_track is None
-        mock_container.session_repository.save.assert_called_once_with(session)
-
-    @pytest.mark.asyncio
-    async def test_skips_idle_empty_sessions(self, mock_container, mock_settings):
-        """Should skip sessions that are IDLE with no tracks."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        session = _make_session(state="idle", with_track=False, queue_count=0)
-        mock_container.session_repository.get_all_active.return_value = [session]
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-
-        with patch.object(bot, "get_guild") as mock_get_guild:
-            await bot._resume_sessions()
-
-        mock_get_guild.assert_not_called()
-        mock_container.session_repository.save.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_does_not_skip_idle_session_with_queue(
-        self, mock_container, mock_settings
-    ):
-        """Should NOT skip idle sessions that still have tracks in queue."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        session = _make_session(state="idle", with_track=False, queue_count=3)
-        mock_container.session_repository.get_all_active.return_value = [session]
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-        guild = _make_guild_mock(guild_id=session.guild_id)
-
-        with patch.object(bot, "get_guild", return_value=guild):
-            with patch.object(
-                bot, "_try_resume_session", new_callable=AsyncMock, return_value=True
-            ) as mock_try:
-                await bot._resume_sessions()
-
-        mock_try.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_handles_multiple_sessions(self, mock_container, mock_settings):
-        """Should process multiple sessions independently."""
-        from discord_music_player.infrastructure.discord.bot import MusicBot
-
-        session1 = _make_session(guild_id=111, state="playing", with_track=True)
-        session2 = _make_session(guild_id=222, state="playing", with_track=True)
-        mock_container.session_repository.get_all_active.return_value = [
-            session1,
-            session2,
-        ]
-
-        bot = MusicBot(container=mock_container, settings=mock_settings)
-
-        guild1 = _make_guild_mock(guild_id=111)
-        guild2 = _make_guild_mock(guild_id=222)
-
-        def get_guild_side_effect(gid: int) -> MagicMock | None:
-            return {111: guild1, 222: guild2}.get(gid)
-
-        with patch.object(bot, "get_guild", side_effect=get_guild_side_effect):
-            with patch.object(
-                bot, "_try_resume_session", new_callable=AsyncMock, return_value=True
-            ) as mock_try:
-                await bot._resume_sessions()
-
-        assert mock_try.call_count == 2
+        session, target, guild = self.setup_session(bot, listeners=False)
+        other = _make_voice_channel([False])
+        other.id = 456
+        guild.voice_channels = [other, target]
+        bot.get_guild.side_effect = [None, guild, guild]
+        waits = []
+
+        async def wait(delay):
+            waits.append(delay)
+            if len(waits) == 2:
+                target.members = [MagicMock(bot=False)]
+
+        monkeypatch.setattr(asyncio, "sleep", wait)
+        await bot._resume_sessions()
+        assert len(waits) == 2
+        assert all(call.args == (999,) for call in guild.get_channel.call_args_list)
+        bot.container.playback_service.recover_playback.assert_awaited_once_with(session)
+
+    async def test_retries_db_and_voice_failures_but_only_announces_once(self, bot, monkeypatch):
+        session, _, guild = self.setup_session(bot)
+        repo = bot.container.session_repository
+        repo.get_all_active.side_effect = [OSError("db busy"), [session]]
+        recover = bot.container.playback_service.recover_playback
+        recover.side_effect = [False, TimeoutError(), True]
+        channel = _make_text_channel()
+        channel.send = AsyncMock(side_effect=RuntimeError("cannot send"))
+        guild.system_channel = channel
+        sleep = AsyncMock()
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+        await bot._resume_sessions()
+        assert sleep.await_count == 3
+        assert recover.await_count == 3
+        channel.send.assert_awaited_once()
+        repo.save.assert_not_awaited()
+
+    async def test_new_playback_decision_cancels_pending_retry(self, bot, monkeypatch):
+        session, _, _ = self.setup_session(bot)
+        changed = session.model_copy(deep=True)
+        changed.stop()
+        bot.container.session_repository.get.side_effect = [session, changed]
+        recover = bot.container.playback_service.recover_playback
+        recover.return_value = False
+        monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+        await bot._resume_sessions()
+        recover.assert_awaited_once_with(session)
+
+    async def test_shutdown_stops_recovery_and_checkpoints_before_voice_disconnect(self, bot):
+        events = []
+        waiting = asyncio.Event()
+
+        async def recovery():
+            waiting.set()
+            try:
+                await asyncio.Future()
+            finally:
+                events.append("cancel recovery")
+
+        async def checkpoint(guild_id, channel_id):
+            events.append((guild_id, channel_id))
+            return True
+
+        async def disconnect(*, force):
+            assert force
+            events.append("disconnect")
+
+        bot._recovery_task = asyncio.create_task(recovery())
+        await waiting.wait()
+        vc = MagicMock(spec=discord.VoiceClient)
+        vc.guild.id = 123
+        vc.channel = MagicMock(id=456)
+        vc.disconnect = AsyncMock(side_effect=disconnect)
+        bot.container.playback_service.checkpoint_playback.side_effect = checkpoint
+        with patch.object(type(bot), "voice_clients", PropertyMock(return_value=[vc])):
+            await asyncio.gather(bot.close(), bot.close())
+        assert events == ["cancel recovery", (123, 456), "disconnect"]
+        bot.container.voice_adapter.set_on_track_end_callback.assert_called_once_with(None)

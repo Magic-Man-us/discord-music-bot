@@ -10,8 +10,9 @@ from discord.ext import commands
 
 from ....application.services.queue_models import EnqueueFailure
 from ....domain.music.entities import PlaylistPreview, Track
-from ....domain.shared.constants import PlaylistConstants, UIConstants
+from ....domain.shared.constants import AudioConstants, PlaylistConstants, UIConstants
 from ....domain.shared.types import (
+    ChannelIdField,
     DiscordSnowflake,
     HttpUrlStr,
     PlaylistImportCount,
@@ -20,13 +21,15 @@ from ....domain.shared.types import (
 from ....utils.reply import (
     extract_youtube_timestamp,
     format_duration,
+    parse_seek_offset,
     parse_timestamp,
     truncate,
 )
 from ..guards.voice_guards import (
     ensure_dj_role,
     ensure_user_in_voice_and_warm,
-    get_member,
+    ensure_voice,
+    get_playback_member,
     is_solo_in_channel,
     send_ephemeral,
 )
@@ -125,6 +128,13 @@ class PlaybackCog(BaseCog):
         ),
         start="1-based position in the playlist to start importing from",
         shuffle="Randomise the selected tracks before queuing",
+        when="Where to put it: end of the queue (default) or right after the current track",
+    )
+    @app_commands.choices(
+        when=[
+            app_commands.Choice(name="end of queue", value="end"),
+            app_commands.Choice(name="next", value="next"),
+        ]
     )
     async def play(
         self,
@@ -134,8 +144,13 @@ class PlaybackCog(BaseCog):
         count: (app_commands.Range[int, 1, PlaylistConstants.MAX_PLAYLIST_TRACKS] | None) = None,
         start: app_commands.Range[int, 1, 1000] | None = None,
         shuffle: bool = False,
+        when: app_commands.Choice[str] | None = None,
     ) -> None:
         from ....domain.music.wrappers import StartSeconds
+
+        if when is not None and when.value == "next":
+            await self._playnext(interaction, query)
+            return
 
         raw_seconds: int | None = None
         if timestamp is not None:
@@ -167,42 +182,12 @@ class PlaybackCog(BaseCog):
         interaction: discord.Interaction,
     ) -> discord.Member | None:
         """Validate voice state, warmup, and connection. Returns member or None on failure."""
-        member = await get_member(interaction)
-        if member is None:
+        if not await ensure_voice(
+            interaction, self.container.voice_warmup_tracker, self.container.voice_adapter
+        ):
             return None
-
-        if not member.voice or not member.voice.channel:
-            await send_ephemeral(interaction, "You need to be in a voice channel first.")
-            return None
-
-        if not interaction.guild:
-            return None
-
-        if not is_solo_in_channel(member):
-            remaining = self.container.voice_warmup_tracker.remaining_seconds(
-                guild_id=interaction.guild.id,
-                user_id=member.id,
-            )
-            if remaining > 0:
-                await send_ephemeral(
-                    interaction,
-                    (
-                        "You must be in the voice channel for "
-                        f"{remaining}s before you can use commands."
-                    ),
-                )
-                return None
-
-        voice_adapter = self.container.voice_adapter
-        if not voice_adapter.is_connected(interaction.guild.id):
-            success = await voice_adapter.ensure_connected(
-                interaction.guild.id, member.voice.channel.id
-            )
-            if not success:
-                await send_ephemeral(interaction, "I couldn't join your voice channel.")
-                return None
-
-        return member
+        assert isinstance(interaction.user, discord.Member)
+        return interaction.user
 
     async def _execute_play(
         self,
@@ -222,16 +207,14 @@ class PlaybackCog(BaseCog):
         playlist URL (Apple Music or YouTube). They are ignored for single
         tracks and search queries.
         """
-        member = await get_member(interaction)
+        member = await get_playback_member(interaction, allow_disconnected=True)
         if member is None:
             return False
-
-        if not member.voice or not member.voice.channel:
-            await send_ephemeral(interaction, "You need to be in a voice channel first.")
-            return False
-
-        if not interaction.guild:
-            return False
+        assert (
+            interaction.guild is not None
+            and member.voice is not None
+            and member.voice.channel is not None
+        )
 
         if not is_solo_in_channel(member):
             remaining = self.container.voice_warmup_tracker.remaining_seconds(
@@ -329,7 +312,9 @@ class PlaybackCog(BaseCog):
             )
             return True
 
-        return await self._play_track(interaction, query, start_seconds=start_seconds)
+        return await self._play_track(
+            interaction, query, channel_id=channel_id, start_seconds=start_seconds
+        )
 
     async def _handle_apple_music_url(
         self,
@@ -473,16 +458,12 @@ class PlaybackCog(BaseCog):
             f"Queued **{result.enqueued}/{len(resolver_queries)}** tracks from {source_label}.",
         )
 
-        # enqueue_batch preserves order and only rejects at the tail when the
-        # queue-size cap is hit, so the first ``result.enqueued`` tracks
-        # match what landed in the queue.
-        enqueued_tracks = tracks[: result.enqueued]
-        if not enqueued_tracks:
+        if not result.accepted_tracks:
             return
 
         prompt = SavePlaylistPromptView(
             container=self.container,
-            tracks=enqueued_tracks,
+            tracks=list(result.accepted_tracks),
             suggested_name=suggested_name,
             requester_id=interaction.user.id,
         )
@@ -500,6 +481,7 @@ class PlaybackCog(BaseCog):
         interaction: discord.Interaction,
         query: str,
         *,
+        channel_id: ChannelIdField,
         start_seconds: StartSeconds | None = None,
     ) -> bool:
         """Resolve track, enqueue, start playback, and send response."""
@@ -512,6 +494,17 @@ class PlaybackCog(BaseCog):
                 await interaction.followup.send(
                     f"Couldn't find a track for: {query}", ephemeral=True
                 )
+                return False
+
+            member = await get_playback_member(interaction, allow_disconnected=True)
+            if member is None:
+                return False
+            if (
+                member.voice is None
+                or member.voice.channel is None
+                or member.voice.channel.id != channel_id
+            ):
+                await send_ephemeral(interaction, "Your voice channel changed. Run /play again.")
                 return False
 
             # Long track → community vote instead of direct enqueue
@@ -537,9 +530,17 @@ class PlaybackCog(BaseCog):
             if result.should_start:
                 self.logger.info("Calling start_playback for guild %s", interaction.guild.id)
                 self.container.message_state_manager.reserve_now_playing(interaction.guild.id)
-                await self.container.playback_service.start_playback(
-                    interaction.guild.id, start_seconds=start_seconds
+                started = await self.container.playback_service.start_playback(
+                    interaction.guild.id, channel_id=channel_id, start_seconds=start_seconds
                 )
+                if not started:
+                    self.container.message_state_manager.clear_now_playing_reservation(
+                        interaction.guild.id
+                    )
+                    await interaction.followup.send(
+                        "I couldn’t start playback in your voice channel.", ephemeral=True
+                    )
+                    return False
 
             resolved_track = result.track or track
 
@@ -691,10 +692,12 @@ class PlaybackCog(BaseCog):
 
     @app_commands.command(
         name="seek",
-        description="Jump to a specific time in the current track (e.g. 1:30).",
+        description="Jump to a timestamp or move forward or back in the current track.",
     )
     @app_commands.guild_only()
-    @app_commands.describe(timestamp='Position (e.g. "1:30", "1:30:00", or seconds like "90")')
+    @app_commands.describe(
+        timestamp="Position (90, 1:30, 1:30:00) or signed offset (+10:00, +10m, -30s)."
+    )
     async def seek(self, interaction: discord.Interaction, timestamp: str) -> None:
         if not await ensure_user_in_voice_and_warm(
             interaction, self.container.voice_warmup_tracker
@@ -703,44 +706,55 @@ class PlaybackCog(BaseCog):
 
         assert interaction.guild is not None
 
-        raw_seconds = parse_timestamp(timestamp)
-        if raw_seconds is None:
+        timestamp = timestamp.strip()
+        relative = timestamp.startswith(("+", "-"))
+        seconds = parse_seek_offset(timestamp) if relative else parse_timestamp(timestamp)
+        if seconds is None:
             await interaction.response.send_message(
-                "Invalid timestamp format. Use `1:30`, `1:30:00`, or seconds like `90`.",
+                "Invalid timestamp. Use an absolute time like `1:30` or `90`, "
+                "or a signed offset like `+10:00`, `+10m`, or `-30s`.",
                 ephemeral=True,
             )
+            return
+        if abs(seconds) > AudioConstants.MAX_SEEK_SECONDS:
+            await interaction.response.send_message(
+                f"The maximum seek time is {format_duration(AudioConstants.MAX_SEEK_SECONDS)}.",
+                ephemeral=True,
+            )
+            return
+        if relative and seconds == 0:
+            await interaction.response.send_message("Choose a nonzero offset.", ephemeral=True)
             return
 
         from ....domain.music.wrappers import StartSeconds
 
-        seek = StartSeconds.from_optional(raw_seconds)
-        if seek is None:
-            await interaction.response.send_message(
-                "Timestamp must be greater than 0.", ephemeral=True
+        await interaction.response.defer(ephemeral=True)
+        playback_service = self.container.playback_service
+        if relative:
+            position = await playback_service.seek_relative(interaction.guild.id, seconds)
+        else:
+            success = await playback_service.seek_playback(
+                interaction.guild.id, start_seconds=StartSeconds(value=seconds)
+            )
+            position = seconds if success else None
+
+        if position is None:
+            await interaction.followup.send(
+                "Couldn’t seek there. Check that a track is playing and the target "
+                "is within the track.",
+                ephemeral=True,
             )
             return
 
-        playback_service = self.container.playback_service
-        success = await playback_service.seek_playback(interaction.guild.id, start_seconds=seek)
-
-        if success:
-            await interaction.response.send_message(
-                f"Seeked to **{format_duration(raw_seconds)}**.", ephemeral=True
-            )
-        else:
-            await interaction.response.send_message("Nothing is playing to seek.", ephemeral=True)
+        await interaction.followup.send(
+            f"Seeked to **{format_duration(position)}**.", ephemeral=True
+        )
 
     # ─────────────────────────────────────────────────────────────────
     # Play Next
     # ─────────────────────────────────────────────────────────────────
 
-    @app_commands.command(
-        name="playnext",
-        description="Add a song that plays right after the current one.",
-    )
-    @app_commands.guild_only()
-    @app_commands.describe(query="YouTube URL or search query")
-    async def playnext(self, interaction: discord.Interaction, query: str) -> None:
+    async def _playnext(self, interaction: discord.Interaction, query: str) -> None:
         await interaction.response.defer()
         await self._execute_playnext(interaction, query)
 
@@ -800,13 +814,19 @@ class PlaybackCog(BaseCog):
         the existing ``PlaylistView`` is shown.
         """
         resolver = self.container.audio_resolver
-        preview = await resolver.preview_playlist(url)
+        auto_enqueue = count is not None or start is not None or shuffle
+        limit = count or PlaylistConstants.EXTERNAL_PLAYLIST_DEFAULT_COUNT
+        preview = await resolver.preview_playlist(url, start=start or 1, count=limit)
 
         if not preview.entries:
-            await interaction.followup.send("That playlist appears to be empty.", ephemeral=True)
+            message = (
+                f"No tracks found at playlist position {start}."
+                if start
+                else "That playlist appears to be empty."
+            )
+            await interaction.followup.send(message, ephemeral=True)
             return
 
-        auto_enqueue = count is not None or start is not None or shuffle
         if auto_enqueue:
             await self._auto_enqueue_youtube_playlist(
                 interaction,
@@ -843,27 +863,10 @@ class PlaybackCog(BaseCog):
 
         assert interaction.guild is not None
 
-        selected, slice_info = select_playlist_items(
-            preview.entries, start=start, count=count, shuffle=shuffle
-        )
-        if not selected:
-            await send_ephemeral(
-                interaction,
-                f"`start={slice_info.start}` is past the end of the playlist "
-                f"({slice_info.total} tracks).",
-            )
-            return
-
-        self.logger.info(
-            "YouTube playlist: enqueuing %d/%d tracks (start=%d shuffle=%s) for guild %s",
-            len(selected),
-            slice_info.total,
-            slice_info.start,
-            slice_info.shuffled,
-            interaction.guild.id,
-        )
+        selected, _ = select_playlist_items(preview.entries, count=count, shuffle=shuffle)
         status_msg = await interaction.followup.send(
-            _format_slice_status("YouTube playlist", slice_info, count),
+            f"Queueing **{len(selected)}** tracks from YouTube starting at #{start or 1}. "
+            "Resolving on YouTube…",
             ephemeral=True,
             wait=True,
         )
@@ -1028,7 +1031,7 @@ class PlaybackCog(BaseCog):
     async def _on_follow_mode_next_track_queued(
         self, guild_id: DiscordSnowflake, track: Track
     ) -> None:
-        """Refresh the visible Next Up field after /playmine queues behind current."""
+        """Refresh the visible Next Up field after /follow queues behind current."""
         await self._refresh_next_up(guild_id)
 
     async def _on_track_finished(self, guild_id: DiscordSnowflake, track: Track) -> None:

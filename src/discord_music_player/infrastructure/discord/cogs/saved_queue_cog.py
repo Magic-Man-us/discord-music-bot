@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import random
-
 import discord
 from discord import app_commands
 
-from ..guards.voice_guards import (
-    ensure_user_in_voice_and_warm,
-    ensure_voice,
-)
+from ....domain.shared.constants import PlaylistConstants
+from ....utils.playlist_select import select_playlist_items
+from ..guards.voice_guards import ensure_voice
 from .base_cog import BaseCog
 
 
@@ -24,11 +21,6 @@ class SavedQueueCog(BaseCog):
     @saved.command(name="save", description="Save the current queue as a named playlist.")
     @app_commands.describe(name="Playlist name")
     async def save_queue(self, interaction: discord.Interaction, name: str) -> None:
-        if not await ensure_user_in_voice_and_warm(
-            interaction, self.container.voice_warmup_tracker
-        ):
-            return
-
         assert interaction.guild is not None
 
         session = await self.container.session_repository.get(interaction.guild.id)
@@ -64,13 +56,17 @@ class SavedQueueCog(BaseCog):
     @saved.command(name="load", description="Load a saved playlist into the queue.")
     @app_commands.describe(
         name="Playlist name",
-        shuffle="Shuffle tracks before loading",
+        shuffle="Shuffle the selected tracks before loading",
+        count=f"Tracks to load (default {PlaylistConstants.EXTERNAL_PLAYLIST_DEFAULT_COUNT}, max {PlaylistConstants.MAX_PLAYLIST_TRACKS})",
+        start="First playlist position to load, starting at 1",
     )
     async def load_queue(
         self,
         interaction: discord.Interaction,
         name: str,
         shuffle: bool = False,
+        count: app_commands.Range[int, 1, PlaylistConstants.MAX_PLAYLIST_TRACKS] | None = None,
+        start: app_commands.Range[int, 1, 1000] | None = None,
     ) -> None:
         if not await ensure_voice(
             interaction, self.container.voice_warmup_tracker, self.container.voice_adapter
@@ -90,15 +86,28 @@ class SavedQueueCog(BaseCog):
             )
             return
 
-        tracks = saved.to_tracks()
-        if shuffle:
-            random.shuffle(tracks)
+        tracks, selection = select_playlist_items(
+            saved.to_tracks(), start=start, count=count, shuffle=shuffle
+        )
+        if not tracks:
+            await interaction.followup.send(
+                f"No tracks to load at position {selection.start}. "
+                f"**{name}** has {selection.total} tracks.",
+                ephemeral=True,
+            )
+            return
 
         result = await self.enqueue_and_start(interaction, tracks)
 
         shuffle_label = " (shuffled)" if shuffle else ""
+        continuation = ""
+        if result.enqueued < selection.kept:
+            continuation = " Some selected tracks were already queued or the queue was full."
+        elif selection.truncated:
+            continuation = f" Continue with `start:{selection.start + selection.kept}`."
         await interaction.followup.send(
-            f"Loaded **{result.enqueued}** tracks from **{name}**{shuffle_label}.",
+            f"Loaded **{result.enqueued}** of **{selection.total}** tracks from "
+            f"**{name}**{shuffle_label}.{continuation}",
             ephemeral=True,
         )
 

@@ -15,9 +15,10 @@ Uses pytest with async/await patterns and proper mocking.
 """
 
 import time
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from yt_dlp import YoutubeDL
 from yt_dlp.utils import YoutubeDLError
 
 from discord_music_player.application.interfaces.stream_probe import StreamProbe
@@ -25,6 +26,7 @@ from discord_music_player.config.settings import AudioSettings
 from discord_music_player.domain.music.entities import Track
 from discord_music_player.domain.music.wrappers import TrackId
 from discord_music_player.domain.shared.enums import YtDlpPlayerClient
+from discord_music_player.infrastructure.audio.models import PlaylistWindow
 from discord_music_player.infrastructure.audio.ytdlp_resolver import (
     CACHE_MAX_SIZE,
     CACHE_TTL,
@@ -529,6 +531,78 @@ class TestResolveMany:
 # =============================================================================
 
 
+@pytest.fixture
+def lazy_playlist(monkeypatch):
+    visited = []
+
+    def entries():
+        for index in range(1, 301):
+            visited.append(index)
+            yield {
+                "id": str(index),
+                "title": f"Track {index}",
+                "webpage_url": f"https://example.test/track/{index}",
+                "url": f"https://example.test/media/{index}.mp3",
+                "ext": "mp3",
+                "vcodec": "none",
+                "extractor": "fixture",
+                "extractor_key": "Fixture",
+            }
+
+    def extract_info(ydl, url, *, download):
+        return ydl.process_ie_result(
+            {
+                "_type": "playlist",
+                "entries": entries(),
+                "id": "collection",
+                "title": "A long radio playlist",
+                "extractor": "fixture",
+                "extractor_key": "Fixture",
+                "webpage_url": url,
+            },
+            download=download,
+        )
+
+    monkeypatch.setattr(YoutubeDL, "extract_info", extract_info)
+    return visited
+
+
+async def test_single_url_returning_playlist_only_visits_first_track(resolver, lazy_playlist):
+    url = "https://example.test/live-radio"
+    assert not resolver.is_playlist(url)
+    track = await resolver.resolve(url)
+    assert track is not None and track.title == "Track 1"
+    assert lazy_playlist == [1]
+
+
+@pytest.mark.parametrize(
+    ("options", "first", "last"),
+    [({}, 1, 10), ({"start": 11, "count": 3}, 11, 13), ({"count": 50}, 1, 50)],
+)
+async def test_mix_preview_stops_at_selected_end(resolver, lazy_playlist, options, first, last):
+    url = "https://www.youtube.com/watch?v=abcdefghijk&list=RDabcdefghijk"
+    assert resolver.is_playlist(url)
+    preview = await resolver.preview_playlist(url, **options)
+    assert [entry.title for entry in preview.entries] == [
+        f"Track {i}" for i in range(first, last + 1)
+    ]
+    assert lazy_playlist == list(range(1, last + 1))
+
+
+async def test_default_playlist_extraction_resolves_only_ten(resolver, lazy_playlist, sample_track):
+    with patch.object(resolver, "resolve", new=AsyncMock(return_value=sample_track)) as resolve:
+        tracks = await resolver.extract_playlist("https://example.test/collection")
+    assert tracks == [sample_track] * 10
+    assert resolve.await_count == 10
+    assert lazy_playlist == list(range(1, 11))
+
+
+async def test_search_keeps_its_requested_result_count(resolver, lazy_playlist):
+    tracks = await resolver.search("a tune", limit=3)
+    assert [track.title for track in tracks] == ["Track 1", "Track 2", "Track 3"]
+    assert lazy_playlist == [1, 2, 3]
+
+
 class TestPlaylistExtraction:
     """Tests for extract_playlist method."""
 
@@ -605,8 +679,9 @@ class TestPlaylistExtraction:
             "discord_music_player.infrastructure.audio.ytdlp_resolver.YoutubeDL"
         ) as mock_ydl:
             mock_ydl.return_value.__enter__.return_value.extract_info.return_value = mock_data
-            result = resolver._extract_playlist_sync(url)
+            result = resolver._extract_playlist_sync(url, start=101, count=3)
 
+        assert mock_ydl.call_args.kwargs["params"]["playlist_items"] == "101:103"
         assert len(result.entries) == 2
         assert result.entries[0].title == "Song 1"
         assert result.entries[1].title == "Song 2"
@@ -873,7 +948,7 @@ class TestPOTProviderConfiguration:
         """Should include POT configuration in playlist options."""
         resolver = YtDlpResolver()
 
-        opts = resolver._get_playlist_opts()
+        opts = resolver._get_playlist_opts(PlaylistWindow(start=1, count=10))
 
         # Playlist-specific settings
         assert opts.noplaylist is False

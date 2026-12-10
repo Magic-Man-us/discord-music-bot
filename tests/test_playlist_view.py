@@ -9,7 +9,6 @@ import discord
 import pytest
 
 from discord_music_player.domain.shared.constants import (
-    DiscordEmbedLimits,
     PlaylistConstants,
 )
 
@@ -66,8 +65,15 @@ def _make_interaction(user_id: int = 42) -> AsyncMock:
     interaction.guild.id = 123
     member = MagicMock(spec=discord.Member)
     member.voice = MagicMock()
-    member.voice.channel = MagicMock()
+    member.id = user_id
+    member.display_name = "TestUser"
+    interaction.user = member
+    interaction.response.is_done = MagicMock(return_value=False)
+    member.voice.channel = MagicMock(spec=discord.VoiceChannel)
     member.voice.channel.id = 456
+    interaction.guild.voice_client = MagicMock()
+    interaction.guild.voice_client.channel = MagicMock(spec=discord.VoiceChannel)
+    interaction.guild.voice_client.channel.id = 456
     interaction.guild.get_member = MagicMock(return_value=member)
     return interaction
 
@@ -122,36 +128,17 @@ class TestBuildPlaylistEmbed:
         assert embed.fields[0].name == "Tracks"
         assert "Track 0" in embed.fields[0].value
 
-    def test_pagination_into_multiple_fields(self) -> None:
+    def test_preview_only_displays_first_ten_entries(self) -> None:
         from discord_music_player.infrastructure.discord.views.playlist_view import (
             build_playlist_embed,
         )
 
-        # Create entries with long titles to force multiple fields
-        long_title = "A" * 55
-        entries = [
-            _make_entry(title=f"{long_title} {i}", duration_seconds=60)
-            for i in range(PlaylistConstants.MAX_PLAYLIST_TRACKS)
-        ]
+        entries = [_make_entry(title=f"Track {i}") for i in range(1, 121)]
         embed = build_playlist_embed(entries)
-
-        # With 50 long entries, we should get multiple fields
-        assert len(embed.fields) > 1
-        # Second field should have "(2)" in the name
-        assert "(2)" in embed.fields[1].name
-
-    def test_footer_when_entries_exceed_max(self) -> None:
-        from discord_music_player.infrastructure.discord.views.playlist_view import (
-            build_playlist_embed,
-        )
-
-        total = PlaylistConstants.MAX_PLAYLIST_TRACKS + 10
-        entries = [_make_entry(title=f"Track {i}") for i in range(total)]
-        embed = build_playlist_embed(entries)
-
-        assert embed.footer is not None
-        assert str(PlaylistConstants.MAX_PLAYLIST_TRACKS) in embed.footer.text
-        assert str(total) in embed.footer.text
+        rows = [line for field in embed.fields for line in field.value.splitlines()]
+        assert len(rows) == 10
+        assert "Track 1 " in rows[0]
+        assert "Track 10 " in rows[-1]
 
     def test_no_footer_when_entries_within_max(self) -> None:
         from discord_music_player.infrastructure.discord.views.playlist_view import (
@@ -235,36 +222,16 @@ class TestPlaylistViewInit:
         selects = [item for item in view.children if isinstance(item, discord.ui.Select)]
         assert len(selects) == 1
 
-    def test_select_not_added_when_entries_exceed_limit(self) -> None:
-        entries = [
-            _make_entry(title=f"Song {i}")
-            for i in range(PlaylistConstants.MAX_SELECT_OPTIONS + 1)
-        ]
+    def test_oversized_preview_offers_only_first_ten_choices(self) -> None:
+        entries = [_make_entry(title=f"Song {i}") for i in range(1, 121)]
         view, _, _ = _make_view(entries=entries)
-
-        selects = [item for item in view.children if isinstance(item, discord.ui.Select)]
-        assert len(selects) == 0
-
-    def test_select_added_at_exact_limit(self) -> None:
-        entries = [
-            _make_entry(title=f"Song {i}") for i in range(PlaylistConstants.MAX_SELECT_OPTIONS)
-        ]
-        view, _, _ = _make_view(entries=entries)
-
-        selects = [item for item in view.children if isinstance(item, discord.ui.Select)]
-        assert len(selects) == 1
+        select = next(item for item in view.children if isinstance(item, discord.ui.Select))
+        assert [option.label for option in select.options] == [entry.title for entry in entries[:10]]
+        assert select.max_values == 10
 
     def test_timeout_matches_constant(self) -> None:
         view, _, _ = _make_view()
         assert view.timeout == PlaylistConstants.VIEW_TIMEOUT
-
-    def test_entries_truncated_to_max(self) -> None:
-        entries = [
-            _make_entry(title=f"Song {i}")
-            for i in range(PlaylistConstants.MAX_PLAYLIST_TRACKS + 10)
-        ]
-        view, _, _ = _make_view(entries=entries)
-        assert len(view._entries) == PlaylistConstants.MAX_PLAYLIST_TRACKS
 
 
 # =============================================================================
@@ -301,6 +268,18 @@ class TestInteractionCheck:
 
 
 class TestAddAllButton:
+    @pytest.mark.asyncio
+    async def test_requester_can_retry_after_returning_to_voice(self) -> None:
+        view, _, finalize = _make_view()
+        interaction = _make_interaction()
+        interaction.user.voice.channel.id = 789
+        await view.add_all_button.callback(interaction)
+        finalize.assert_not_awaited()
+        interaction.response.edit_message.assert_not_awaited()
+        interaction.user.voice.channel.id = 456
+        await view.add_all_button.callback(interaction)
+        finalize.assert_awaited_once()
+
     @pytest.mark.asyncio
     async def test_delegates_to_on_finalize(self) -> None:
         entries = [_make_entry(title=f"Song {i}") for i in range(3)]

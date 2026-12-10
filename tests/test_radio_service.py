@@ -105,6 +105,30 @@ def _make_service(
 class TestRadioToggle:
     """Tests for toggle_radio."""
 
+    async def test_auto_dj_uses_history_seed_without_overwriting_session(self):
+        seed = _make_track()
+        session = _make_session()
+        session.has_tracks = False
+        svc, mocks = _make_service(
+            session=session, recommendations=[_make_rec()], resolve_returns=_make_track("Next", "new")
+        )
+        result = await svc.enable_if_idle(1, seed)
+        assert isinstance(result, RadioEnabled)
+        assert result.seed_title == seed.title
+        assert mocks["queue_service"].enqueue.await_args.kwargs["user_name"] == "Auto-DJ"
+        assert session.current_track is None
+        mocks["session_repo"].save.assert_not_awaited()
+        assert await svc.enable_if_idle(1, seed) is None
+        assert svc.is_enabled(1)
+
+    async def test_auto_dj_yields_to_newly_queued_track(self):
+        seed = _make_track()
+        session = _make_session(queue=[seed])
+        session.has_tracks = True
+        svc, mocks = _make_service(session=session)
+        assert await svc.enable_if_idle(1, seed) is None
+        mocks["ai_client"].get_recommendations.assert_not_awaited()
+
     @pytest.mark.asyncio
     async def test_toggle_on_enables_radio(self):
         """Toggle on should enable radio, enqueue visible_count tracks, and pool the rest."""

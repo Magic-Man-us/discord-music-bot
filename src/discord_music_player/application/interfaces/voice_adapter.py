@@ -30,7 +30,7 @@ class VoiceAdapter(ABC):
     async def ensure_connected(
         self, guild_id: DiscordSnowflake, channel_id: ChannelIdField
     ) -> bool:
-        """Ensure bot is connected to the specified channel, connecting or moving as needed."""
+        """Connect when free. Return False if already connected to a different channel."""
         ...
 
     @abstractmethod
@@ -88,5 +88,5 @@ class VoiceAdapter(ABC):
         self,
         callback: Callable[[DiscordSnowflake], Awaitable[None]] | None,
     ) -> None:
-        """Set callback for when a track ends."""
+        """Notify once when the active source finishes or errors; stop and replacement cancel it."""
         ...

@@ -59,6 +59,31 @@ def parse_timestamp(value: str) -> int | None:
     return int_parts[0] * 3600 + int_parts[1] * 60 + int_parts[2]
 
 
+def _unit_duration(value: str) -> int | None:
+    match = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", value)
+    if match is None or not any(match.groups()):
+        return None
+    try:
+        hours, minutes, seconds = (int(part or 0) for part in match.groups())
+    except ValueError:
+        return None
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def parse_seek_offset(value: str) -> int | None:
+    value = value.strip()
+    if not value.startswith(("+", "-")):
+        return None
+    magnitude = value[1:]
+    if re.fullmatch(r"\d+(?::\d+){0,2}", magnitude):
+        seconds = parse_timestamp(magnitude)
+    else:
+        seconds = _unit_duration(magnitude)
+    if seconds is None:
+        return None
+    return -seconds if value[0] == "-" else seconds
+
+
 def extract_youtube_timestamp(url: str) -> int | None:
     try:
         parsed = urlparse(url)
@@ -82,15 +107,8 @@ def extract_youtube_timestamp(url: str) -> int | None:
     except ValueError:
         pass
 
-    match = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", raw)
-    if match and any(match.groups()):
-        h = int(match.group(1) or 0)
-        m = int(match.group(2) or 0)
-        s = int(match.group(3) or 0)
-        value = h * 3600 + m * 60 + s
-        return value if 0 < value <= max_seconds else None
-
-    return None
+    seconds = _unit_duration(raw)
+    return seconds if seconds is not None and 0 < seconds <= max_seconds else None
 
 
 @lru_cache(maxsize=512)

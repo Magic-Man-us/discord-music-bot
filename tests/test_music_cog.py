@@ -222,6 +222,8 @@ def mock_interaction():
     member.guild_permissions.administrator = False
 
     interaction.user = member
+    interaction.guild.voice_client.channel = MagicMock(spec=discord.VoiceChannel)
+    interaction.guild.voice_client.channel.id = member.voice.channel.id
 
     return interaction
 
@@ -644,7 +646,7 @@ class TestPlayCommand:
         mock_container.audio_resolver.resolve.assert_called_once_with("test query")
         mock_container.queue_service.enqueue.assert_called_once()
         mock_container.playback_service.start_playback.assert_called_once_with(
-            111111111, start_seconds=None
+            111111111, channel_id=444444444, start_seconds=None
         )
 
     @pytest.mark.asyncio

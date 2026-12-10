@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
@@ -37,11 +38,14 @@ EnqueueResult = Annotated[EnqueueOk | EnqueueFailure, Field(discriminator="succe
 """Outcome of an enqueue, discriminated on ``success``: a populated ``ok`` or a ``failure``."""
 
 
-class BatchEnqueueResult(BaseModel):
-    model_config = FrozenModelConfig
-
-    enqueued: NonNegativeInt = 0
+@dataclass(frozen=True, slots=True)
+class BatchEnqueueResult:
+    accepted_tracks: tuple[Track, ...] = ()
     should_start: bool = False
+
+    @property
+    def enqueued(self) -> NonNegativeInt:
+        return len(self.accepted_tracks)
 
 
 class QueueSnapshot(BaseModel):

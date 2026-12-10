@@ -11,7 +11,6 @@ from discord_music_player.domain.music.entities import Track
 from discord_music_player.domain.music.wrappers import TrackId
 from discord_music_player.infrastructure.discord.cogs.saved_queue_cog import SavedQueueCog
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -89,7 +88,6 @@ def interaction() -> MagicMock:
     return _make_interaction()
 
 
-GUARD_PATH = "discord_music_player.infrastructure.discord.cogs.saved_queue_cog.ensure_user_in_voice_and_warm"
 VOICE_PATH = "discord_music_player.infrastructure.discord.cogs.saved_queue_cog.ensure_voice"
 
 
@@ -109,8 +107,8 @@ class TestSaveQueue:
         session.queue = tracks[1:]
         container.session_repository.get = AsyncMock(return_value=session)
 
-        with patch(GUARD_PATH, new_callable=AsyncMock, return_value=True):
-            await cog.save_queue.callback(cog, interaction, name="my playlist")
+        interaction.user.voice = None
+        await cog.save_queue.callback(cog, interaction, name="my playlist")
 
         container.saved_queue_repository.save.assert_awaited_once()
         call_kwargs = container.saved_queue_repository.save.call_args[1]
@@ -128,8 +126,8 @@ class TestSaveQueue:
         session.has_tracks = False
         container.session_repository.get = AsyncMock(return_value=session)
 
-        with patch(GUARD_PATH, new_callable=AsyncMock, return_value=True):
-            await cog.save_queue.callback(cog, interaction, name="empty")
+        interaction.user.voice = None
+        await cog.save_queue.callback(cog, interaction, name="empty")
 
         container.saved_queue_repository.save.assert_not_awaited()
         msg = interaction.response.send_message.call_args[0][0]
@@ -146,8 +144,8 @@ class TestSaveQueue:
         container.session_repository.get = AsyncMock(return_value=session)
         container.saved_queue_repository.save = AsyncMock(return_value=False)
 
-        with patch(GUARD_PATH, new_callable=AsyncMock, return_value=True):
-            await cog.save_queue.callback(cog, interaction, name="overflow")
+        interaction.user.voice = None
+        await cog.save_queue.callback(cog, interaction, name="overflow")
 
         msg = interaction.response.send_message.call_args[0][0]
         assert "Too many" in msg or "Delete" in msg
@@ -181,6 +179,31 @@ class TestLoadQueue:
         assert "4" in msg
         assert "my playlist" in msg
 
+    @pytest.mark.parametrize(("options", "first", "size"), [
+        ({}, 0, 10),
+        ({"start": 11, "count": 50}, 10, 50),
+        ({"start": 120}, 119, 1),
+        ({"start": 121}, 120, 0),
+    ])
+    async def test_large_playlist_loads_only_requested_batch(
+        self, cog, interaction, container, options, first, size
+    ):
+        tracks = [_make_track(f"id{i}", f"Song {i}") for i in range(120)]
+        saved = MagicMock()
+        saved.to_tracks.return_value = tracks
+        container.saved_queue_repository.get = AsyncMock(return_value=saved)
+        batch = container.queue_service.enqueue_batch
+        batch.return_value.enqueued = size
+        batch.return_value.should_start = False
+        with patch(VOICE_PATH, new_callable=AsyncMock, return_value=True):
+            await cog.load_queue.callback(cog, interaction, name="mix", **options)
+        if size:
+            assert batch.await_args.kwargs["tracks"] == tracks[first:first + size]
+        else:
+            batch.assert_not_awaited()
+        if not options:
+            assert "start:11" in interaction.followup.send.await_args.args[0]
+
     @pytest.mark.asyncio
     async def test_load_not_found(
         self, cog: SavedQueueCog, interaction: MagicMock, container: MagicMock
@@ -210,7 +233,7 @@ class TestLoadQueue:
 
         with (
             patch(VOICE_PATH, new_callable=AsyncMock, return_value=True),
-            patch("discord_music_player.infrastructure.discord.cogs.saved_queue_cog.random.shuffle") as mock_shuffle,
+            patch("discord_music_player.utils.playlist_select.random.shuffle") as mock_shuffle,
         ):
             await cog.load_queue.callback(cog, interaction, name="mix", shuffle=True)
 

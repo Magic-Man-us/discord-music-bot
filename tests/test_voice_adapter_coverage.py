@@ -193,8 +193,8 @@ class TestVoiceAdapterErrorHandling:
         adapter.connect.assert_not_called()
         adapter.move_to.assert_not_called()
 
-    async def test_ensure_connected_moves_when_channel_changes(self, adapter):
-        """Should move an active voice client into a different target channel."""
+    async def test_ensure_connected_refuses_a_different_channel(self, adapter):
+        """Keep the active connection in its room."""
         voice_client = MagicMock()
         voice_client.is_connected.return_value = True
         voice_client.channel = SimpleNamespace(id=999)
@@ -204,8 +204,29 @@ class TestVoiceAdapterErrorHandling:
 
         result = await adapter.ensure_connected(123, 456)
 
-        assert result is True
-        adapter.move_to.assert_awaited_once_with(123, 456)
+        assert result is False
+        adapter.move_to.assert_not_awaited()
+
+    async def test_concurrent_first_connections_keep_the_first_room(self, adapter):
+        connecting, release = asyncio.Event(), asyncio.Event()
+        adapter._get_voice_client = MagicMock(return_value=None)
+
+        async def connect(guild_id, channel_id):
+            connecting.set()
+            await release.wait()
+            vc = MagicMock()
+            vc.channel = SimpleNamespace(id=channel_id)
+            adapter._get_voice_client.return_value = vc
+            return True
+
+        adapter.connect = AsyncMock(side_effect=connect)
+        first = asyncio.create_task(adapter.ensure_connected(123, 456))
+        await connecting.wait()
+        second = asyncio.create_task(adapter.ensure_connected(123, 789))
+        await asyncio.sleep(0)
+        release.set()
+        assert await asyncio.gather(first, second) == [True, False]
+        adapter.connect.assert_awaited_once_with(123, 456)
 
     async def test_ensure_connected_reconnects_stale_voice_client(self, adapter):
         """Should disconnect a stale voice client before reconnecting."""
@@ -308,20 +329,77 @@ class TestVoiceAdapterErrorHandling:
         assert adapter.get_current_track(123) is None
         callback.assert_awaited_once_with(123)
 
-    async def test_stop_clears_current_track_when_playing(self, adapter, sample_track):
-        """Should clear current track metadata when playback stops."""
+    @pytest.fixture
+    async def playback_events(self, adapter, mock_bot, monkeypatch):
         voice_client = MagicMock()
-        voice_client.is_playing.return_value = True
+        voice_client.is_playing.return_value = False
         voice_client.is_paused.return_value = False
-
+        voice_client.disconnect = AsyncMock()
         adapter._get_voice_client = MagicMock(return_value=voice_client)
-        adapter._current_track[123] = sample_track
+        mock_bot.loop = asyncio.get_running_loop()
+        monkeypatch.setattr(discord, "FFmpegPCMAudio", MagicMock())
+        monkeypatch.setattr(discord, "PCMVolumeTransformer", MagicMock())
+        monkeypatch.setattr(
+            "discord_music_player.infrastructure.discord.adapters.voice_adapter.BufferedAudioSource",
+            MagicMock(),
+        )
+        scheduled = []
 
-        result = await adapter.stop(123)
+        def schedule(coro, loop):
+            task = loop.create_task(coro)
+            scheduled.append(task)
+            return task
 
-        assert result is True
+        monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", schedule)
+        callback = AsyncMock()
+        adapter.set_on_track_end_callback(callback)
+        return voice_client, scheduled, callback
+
+    @pytest.mark.parametrize("interrupt", ["stop", "replace", "disconnect"])
+    async def test_late_end_cannot_finish_new_source_for_same_track(
+        self, adapter, sample_track, playback_events, interrupt
+    ):
+        voice_client, scheduled, callback = playback_events
+        assert await adapter.play(123, sample_track)
+        old_end = voice_client.play.call_args.kwargs["after"]
+        voice_client.is_playing.return_value = True
+        if interrupt == "stop":
+            assert await adapter.stop(123)
+            voice_client.stop.assert_called_once_with()
+            assert adapter.get_current_track(123) is None
+        elif interrupt == "disconnect":
+            assert await adapter.disconnect(123)
+            assert adapter.get_current_track(123) is None
+        assert await adapter.play(123, sample_track, start_seconds=StartSeconds(value=12))
+        current_end = voice_client.play.call_args.kwargs["after"]
+
+        old_end(None)
+        await asyncio.gather(*scheduled)
+        assert adapter.get_current_track(123) is sample_track
+        callback.assert_not_awaited()
+        current_end(None)
+        old_end(None)
+        current_end(None)
+        await asyncio.gather(*scheduled)
         assert adapter.get_current_track(123) is None
-        voice_client.stop.assert_called_once_with()
+        callback.assert_awaited_once_with(123)
+
+    async def test_failed_seek_does_not_publish_source_or_advance_on_late_end(
+        self, adapter, sample_track, playback_events, monkeypatch
+    ):
+        voice_client, scheduled, callback = playback_events
+        assert await adapter.play(123, sample_track)
+        old_end = voice_client.play.call_args.kwargs["after"]
+        old_end(None)
+        assert await adapter.stop(123)
+        volume_source = MagicMock()
+        monkeypatch.setattr(discord, "PCMVolumeTransformer", MagicMock(return_value=volume_source))
+        voice_client.play.side_effect = discord.ClientException("could not start")
+        assert not await adapter.play(123, sample_track, start_seconds=StartSeconds(value=12))
+        await asyncio.gather(*scheduled)
+        assert adapter.get_current_track(123) is None
+        callback.assert_not_awaited()
+        volume_source.cleanup.assert_called_once_with()
 
     async def test_get_listeners_filters_bots_and_deafened_members(self, adapter):
         """Should exclude bots and deafened users from listener counts."""

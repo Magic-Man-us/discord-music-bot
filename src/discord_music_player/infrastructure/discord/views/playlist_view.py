@@ -18,6 +18,7 @@ from ....domain.shared.constants import (
 from ....utils.logging import get_logger
 from ....utils.playlist_select import select_playlist_items
 from ....utils.reply import format_duration, truncate
+from ..guards.voice_guards import check_user_in_voice
 from .base_view import BaseInteractiveView
 
 if TYPE_CHECKING:
@@ -40,14 +41,18 @@ class FinalizeCallback(Protocol):
 
 def build_playlist_embed(entries: list[PlaylistEntry]) -> discord.Embed:
     """Build an embed showing playlist tracks for selection."""
+    visible = entries[: PlaylistConstants.EXTERNAL_PLAYLIST_DEFAULT_COUNT]
     embed = discord.Embed(
         title="Playlist Preview",
-        description=f"Found **{len(entries)}** tracks in playlist. Select which to add:",
+        description=(
+            f"Previewing **{len(visible)}** tracks. Select which to add, "
+            "or use `/play` with `count` for more."
+        ),
         color=discord.Color.blue(),
     )
 
     lines: list[str] = []
-    for idx, entry in enumerate(entries[: PlaylistConstants.MAX_PLAYLIST_TRACKS], start=1):
+    for idx, entry in enumerate(visible, start=1):
         duration = format_duration(entry.duration_seconds) if entry.duration_seconds else "?"
         lines.append(f"`{idx}.` {truncate(entry.title, 55)} [{duration}]")
 
@@ -74,10 +79,8 @@ def build_playlist_embed(entries: list[PlaylistEntry]) -> discord.Embed:
             inline=False,
         )
 
-    if len(entries) > PlaylistConstants.MAX_PLAYLIST_TRACKS:
-        embed.set_footer(
-            text=f"Showing first {PlaylistConstants.MAX_PLAYLIST_TRACKS} of {len(entries)} tracks"
-        )
+    if len(entries) > len(visible):
+        embed.set_footer(text=f"Showing first {len(visible)} of {len(entries)} tracks")
 
     return embed
 
@@ -115,7 +118,9 @@ class PlaylistView(BaseInteractiveView):
         on_finalize: FinalizeCallback,
     ) -> None:
         super().__init__(timeout=PlaylistConstants.VIEW_TIMEOUT)
-        self._entries: list[PlaylistEntry] = entries[: PlaylistConstants.MAX_PLAYLIST_TRACKS]
+        self._entries: list[PlaylistEntry] = entries[
+            : PlaylistConstants.EXTERNAL_PLAYLIST_DEFAULT_COUNT
+        ]
         self._playlist_title: str | None = playlist_title
         self._container: Container = container
         self._requester_id: int = interaction.user.id
@@ -145,22 +150,13 @@ class PlaylistView(BaseInteractiveView):
     async def add_all_button(
         self, interaction: discord.Interaction, _button: discord.ui.Button[PlaylistView]
     ) -> None:
-        selected, _ = select_playlist_items(
-            self._entries,
-            count=PlaylistConstants.MAX_PLAYLIST_TRACKS,
-            shuffle=False,
-        )
-        await self._enqueue_selection(interaction, selected)
+        await self._enqueue_selection(interaction, self._entries)
 
     @discord.ui.button(label="Shuffle All", style=discord.ButtonStyle.primary, row=1)
     async def shuffle_all_button(
         self, interaction: discord.Interaction, _button: discord.ui.Button[PlaylistView]
     ) -> None:
-        selected, _ = select_playlist_items(
-            self._entries,
-            count=PlaylistConstants.MAX_PLAYLIST_TRACKS,
-            shuffle=True,
-        )
+        selected, _ = select_playlist_items(self._entries, shuffle=True)
         await self._enqueue_selection(interaction, selected)
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger, row=1)
@@ -190,6 +186,10 @@ class PlaylistView(BaseInteractiveView):
         interaction: discord.Interaction,
         entries: list[PlaylistEntry],
     ) -> None:
+        if interaction.guild is None or not await check_user_in_voice(
+            interaction, interaction.guild.id
+        ):
+            return
         if not self._finish_view():
             await interaction.response.send_message(
                 "Already processing, please wait.", ephemeral=True
@@ -203,7 +203,7 @@ class PlaylistView(BaseInteractiveView):
             view=self,
         )
 
-        if interaction.guild is None or not entries:
+        if not entries:
             return
 
         await self._on_finalize(

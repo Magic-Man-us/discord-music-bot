@@ -6,6 +6,7 @@ import asyncio
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 import discord
@@ -15,6 +16,7 @@ from ....config.settings import AudioSettings
 from ....domain.shared.constants import AudioConstants, TimeConstants
 from ....domain.shared.types import DiscordSnowflake
 from ....utils.logging import get_logger
+from ..services.guild_lock_registry import GuildLockRegistry
 from .buffered_source import BufferedAudioSource
 
 if TYPE_CHECKING:
@@ -46,13 +48,19 @@ async def _safe_voice_op(label: str, coro: Awaitable[bool]) -> bool:
     return False
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class _Playback:
+    track: Track
+
+
 class DiscordVoiceAdapter(VoiceAdapter):
     def __init__(self, bot: discord.Client, settings: AudioSettings | None = None) -> None:
+        self._connection_locks = GuildLockRegistry()
         self._bot = bot
         self._settings = settings or AudioSettings()
         self._volume = self._settings.default_volume
         self._on_track_end: Callable[[int], Awaitable[None]] | None = None
-        self._current_track: dict[int, Track] = {}
+        self._playbacks: dict[DiscordSnowflake, _Playback] = {}
         self._ffmpeg_options = self._settings.ffmpeg_options
         self._normalize_audio = self._settings.normalize_audio
         self._prebuffer = self._settings.prebuffer
@@ -110,12 +118,12 @@ class DiscordVoiceAdapter(VoiceAdapter):
             logger.debug("Failed to self-deafen in guild %s: %r", guild.id, exc)
 
     async def disconnect(self, guild_id: DiscordSnowflake) -> bool:
+        self._playbacks.pop(guild_id, None)
         vc = self._get_voice_client(guild_id)
         if not vc:
             return True  # Not connected
 
         async def _do() -> bool:
-            self._current_track.pop(guild_id, None)
             await vc.disconnect(force=True)
             logger.info("Disconnected from voice in guild %s", guild_id)
             return True
@@ -125,20 +133,17 @@ class DiscordVoiceAdapter(VoiceAdapter):
     async def ensure_connected(
         self, guild_id: DiscordSnowflake, channel_id: DiscordSnowflake
     ) -> bool:
-        """Connect if not connected, move if in a different channel."""
-        vc = self._get_voice_client(guild_id)
+        """Join the requested room when free, preserving any active connection."""
+        async with self._connection_locks.get(guild_id):
+            vc = self._get_voice_client(guild_id)
+            if vc and vc.is_connected():
+                return vc.channel is not None and vc.channel.id == channel_id
 
-        if vc and not vc.is_connected():
-            logger.warning("Found stale voice client in guild %s, cleaning up", guild_id)
-            await self.disconnect(guild_id)
-            vc = None
-
-        if vc and vc.channel:
-            if vc.channel.id == channel_id:
-                return True
-            return await self.move_to(guild_id, channel_id)
-
-        return await self.connect(guild_id, channel_id)
+            if vc:
+                logger.warning("Found stale voice client in guild %s, cleaning up", guild_id)
+                if not await self.disconnect(guild_id):
+                    return False
+            return await self.connect(guild_id, channel_id)
 
     async def move_to(self, guild_id: DiscordSnowflake, channel_id: DiscordSnowflake) -> bool:
         vc = self._get_voice_client(guild_id)
@@ -178,7 +183,8 @@ class DiscordVoiceAdapter(VoiceAdapter):
             logger.error("No stream URL found for %s", track.title)
             return False
 
-        if vc.is_playing():
+        self._playbacks.pop(guild_id, None)
+        if vc.is_playing() or vc.is_paused():
             vc.stop()
 
         try:
@@ -211,7 +217,7 @@ class DiscordVoiceAdapter(VoiceAdapter):
                 source = BufferedAudioSource(source, self._prebuffer)
 
             volume_source = discord.PCMVolumeTransformer(source, volume=self._volume)
-            self._current_track[guild_id] = track
+            playback = _Playback(track)
 
             def after_callback(error: Exception | None = None) -> None:
                 logger.info("Track ended in guild %s (error: %s)", guild_id, error)
@@ -219,7 +225,7 @@ class DiscordVoiceAdapter(VoiceAdapter):
                     logger.warning("Playback error in guild %s: %s", guild_id, error)
 
                 future = asyncio.run_coroutine_threadsafe(
-                    self._handle_track_end(guild_id),
+                    self._handle_track_end(guild_id, playback),
                     self._bot.loop,
                 )
                 future.add_done_callback(
@@ -230,7 +236,12 @@ class DiscordVoiceAdapter(VoiceAdapter):
                     )
                 )
 
-            vc.play(volume_source, after=after_callback)
+            try:
+                vc.play(volume_source, after=after_callback)
+            except Exception:
+                volume_source.cleanup()
+                raise
+            self._playbacks[guild_id] = playback
             logger.info("Started playing '%s' in guild %s", track.title, guild_id)
             return True
 
@@ -239,13 +250,13 @@ class DiscordVoiceAdapter(VoiceAdapter):
             return False
 
     async def stop(self, guild_id: DiscordSnowflake) -> bool:
+        self._playbacks.pop(guild_id, None)
         vc = self._get_voice_client(guild_id)
         if not vc:
             return True
 
         if vc.is_playing() or vc.is_paused():
             vc.stop()
-            self._current_track.pop(guild_id, None)
             logger.info("Stopped playback in guild %s", guild_id)
             return True
 
@@ -317,9 +328,12 @@ class DiscordVoiceAdapter(VoiceAdapter):
     ) -> None:
         self._on_track_end = callback
 
-    async def _handle_track_end(self, guild_id: DiscordSnowflake) -> None:
-        """Called from the FFmpeg thread via run_coroutine_threadsafe for thread-safe cleanup."""
-        self._current_track.pop(guild_id, None)
+    async def _handle_track_end(self, guild_id: DiscordSnowflake, playback: _Playback) -> None:
+        # Discord can deliver the old FFmpeg thread's callback after a seek
+        # has started a new source for the very same track.
+        if self._playbacks.get(guild_id) is not playback:
+            return
+        del self._playbacks[guild_id]
 
         if self._on_track_end:
             logger.debug("Calling track end callback for guild %s", guild_id)
@@ -331,7 +345,8 @@ class DiscordVoiceAdapter(VoiceAdapter):
             logger.warning("No track end callback set for guild %s", guild_id)
 
     def get_current_track(self, guild_id: DiscordSnowflake) -> Track | None:
-        return self._current_track.get(guild_id)
+        playback = self._playbacks.get(guild_id)
+        return playback.track if playback else None
 
     def set_volume(self, guild_id: DiscordSnowflake, volume: float) -> bool:
         vc = self._get_voice_client(guild_id)
