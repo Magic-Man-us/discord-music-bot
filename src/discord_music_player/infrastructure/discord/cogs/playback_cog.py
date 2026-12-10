@@ -12,6 +12,7 @@ from ....application.services.queue_models import EnqueueFailure
 from ....domain.music.entities import PlaylistPreview, Track
 from ....domain.shared.constants import AudioConstants, PlaylistConstants, UIConstants
 from ....domain.shared.types import (
+    ChannelIdField,
     DiscordSnowflake,
     HttpUrlStr,
     PlaylistImportCount,
@@ -311,7 +312,9 @@ class PlaybackCog(BaseCog):
             )
             return True
 
-        return await self._play_track(interaction, query, start_seconds=start_seconds)
+        return await self._play_track(
+            interaction, query, channel_id=channel_id, start_seconds=start_seconds
+        )
 
     async def _handle_apple_music_url(
         self,
@@ -478,6 +481,7 @@ class PlaybackCog(BaseCog):
         interaction: discord.Interaction,
         query: str,
         *,
+        channel_id: ChannelIdField,
         start_seconds: StartSeconds | None = None,
     ) -> bool:
         """Resolve track, enqueue, start playback, and send response."""
@@ -490,6 +494,17 @@ class PlaybackCog(BaseCog):
                 await interaction.followup.send(
                     f"Couldn't find a track for: {query}", ephemeral=True
                 )
+                return False
+
+            member = await get_playback_member(interaction, allow_disconnected=True)
+            if member is None:
+                return False
+            if (
+                member.voice is None
+                or member.voice.channel is None
+                or member.voice.channel.id != channel_id
+            ):
+                await send_ephemeral(interaction, "Your voice channel changed. Run /play again.")
                 return False
 
             # Long track → community vote instead of direct enqueue
@@ -515,9 +530,17 @@ class PlaybackCog(BaseCog):
             if result.should_start:
                 self.logger.info("Calling start_playback for guild %s", interaction.guild.id)
                 self.container.message_state_manager.reserve_now_playing(interaction.guild.id)
-                await self.container.playback_service.start_playback(
-                    interaction.guild.id, start_seconds=start_seconds
+                started = await self.container.playback_service.start_playback(
+                    interaction.guild.id, channel_id=channel_id, start_seconds=start_seconds
                 )
+                if not started:
+                    self.container.message_state_manager.clear_now_playing_reservation(
+                        interaction.guild.id
+                    )
+                    await interaction.followup.send(
+                        "I couldn’t start playback in your voice channel.", ephemeral=True
+                    )
+                    return False
 
             resolved_track = result.track or track
 

@@ -1053,7 +1053,7 @@ class TestPlayTrack:
     async def test_no_guild_returns(self):
         cog = _make_cog()
         i = make_interaction(has_guild=False)
-        await cog._play_track(i, "song")
+        await cog._play_track(i, "song", channel_id=123)
         cog.container.queue_service.enqueue.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1062,7 +1062,7 @@ class TestPlayTrack:
         container = _container()
         container.audio_resolver.resolve = AsyncMock(return_value=None)
         cog = _make_cog(container)
-        await cog._play_track(interaction, "missing")
+        await cog._play_track(interaction, "missing", channel_id=member.voice.channel.id)
         msg = interaction.followup.send.call_args.args[0]
         assert "Couldn't find" in msg
 
@@ -1073,7 +1073,7 @@ class TestPlayTrack:
         container.audio_resolver.resolve = AsyncMock(return_value=_track("long"))
         cog = _make_cog(container)
         cog._start_long_track_vote = AsyncMock(return_value=True)
-        await cog._play_track(interaction, "any")
+        await cog._play_track(interaction, "any", channel_id=member.voice.channel.id)
         # Should have stopped before enqueue
         container.queue_service.enqueue.assert_not_awaited()
 
@@ -1087,7 +1087,7 @@ class TestPlayTrack:
         )
         cog = _make_cog(container)
         cog._start_long_track_vote = AsyncMock(return_value=False)
-        await cog._play_track(interaction, "any")
+        await cog._play_track(interaction, "any", channel_id=member.voice.channel.id)
         msg = interaction.followup.send.call_args.args[0]
         assert msg == "queue is full"
 
@@ -1104,7 +1104,7 @@ class TestPlayTrack:
         cog._start_long_track_vote = AsyncMock(return_value=False)
         cog._send_now_playing = AsyncMock()
         cog._send_queued = AsyncMock()
-        await cog._play_track(interaction, "any")
+        await cog._play_track(interaction, "any", channel_id=member.voice.channel.id)
         container.playback_service.start_playback.assert_awaited_once()
         cog._send_now_playing.assert_awaited_once()
         cog._send_queued.assert_not_awaited()
@@ -1122,7 +1122,7 @@ class TestPlayTrack:
         cog._start_long_track_vote = AsyncMock(return_value=False)
         cog._send_now_playing = AsyncMock()
         cog._send_queued = AsyncMock()
-        await cog._play_track(interaction, "any")
+        await cog._play_track(interaction, "any", channel_id=member.voice.channel.id)
         cog._send_queued.assert_awaited_once()
         cog._send_now_playing.assert_not_awaited()
 
@@ -1133,7 +1133,7 @@ class TestPlayTrack:
         container.audio_resolver.resolve = AsyncMock(side_effect=RuntimeError("boom"))
         cog = _make_cog(container)
         cog.logger = MagicMock()
-        await cog._play_track(interaction, "any")
+        await cog._play_track(interaction, "any", channel_id=member.voice.channel.id)
         msg = interaction.followup.send.call_args.args[0]
         assert "Command failed" in msg
 

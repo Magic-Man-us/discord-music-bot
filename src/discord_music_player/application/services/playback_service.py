@@ -83,7 +83,11 @@ class PlaybackApplicationService:
     _MAX_RESOLVE_RETRIES: int = 3
 
     async def start_playback(
-        self, guild_id: DiscordSnowflake, *, start_seconds: StartSeconds | None = None
+        self,
+        guild_id: DiscordSnowflake,
+        *,
+        start_seconds: StartSeconds | None = None,
+        channel_id: ChannelIdField | None = None,
     ) -> bool:
         """Start playback of the next track in queue.
 
@@ -93,6 +97,11 @@ class PlaybackApplicationService:
         logger.info("start_playback called for guild %s", guild_id)
 
         async with self._control_lock(guild_id):
+            # Idle cleanup may have disconnected while the command resolved its URL.
+            if channel_id is not None and not await self._voice_adapter.ensure_connected(
+                guild_id, channel_id
+            ):
+                return False
             for attempt in range(self._MAX_RESOLVE_RETRIES):
                 async with self._session_repo.write() as sessions:
                     session = await sessions.get(guild_id)
